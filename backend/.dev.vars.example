@@ -1,0 +1,9 @@
+# Get these from your Supabase Dashboard -> Project Settings -> API
+SUPABASE_URL="your_supabase_url_here"
+SUPABASE_ANON_KEY="your_supabase_anon_key_here"
+
+# Get this from your OpenAI platform dashboard
+OPENAI_API_KEY="your_openai_api_key_here"
+
+# Get this from your AssemblyAI dashboard
+ASSEMBLYAI_API_KEY="your_assemblyai_api_key_here"
