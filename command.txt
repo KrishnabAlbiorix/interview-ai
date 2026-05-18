@@ -1,9 +1,0 @@
-find supabase backend react -type f \
-  \( -name "*.ts" -o -name "*.tsx" -o -name "*.sql" -o -name "package.json" -o -name "wrangler.jsonc" \) \
-  ! -name "*.d.ts" \
-  ! -path "*/node_modules/*" \
-  ! -path "*/dist/*" \
-  ! -path "*/.wrangler/*" \
-  ! -path "*/test/*" \
-  ! -path "*/.git/*" \
-  -exec sh -c 'printf "\n\n// ==========================================\n// File: %s\n// ==========================================\n\n" "$1"; cat "$1"' _ {} \; > true_codebase.txt
