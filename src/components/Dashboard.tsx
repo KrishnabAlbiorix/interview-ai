@@ -1,0 +1,299 @@
+import { useState, useEffect } from "react";
+import { Users, Calendar, ArrowLeft, Activity, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check } from "lucide-react";
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
+
+export function Dashboard() {
+  const [interviews, setInterviews] = useState<any[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [details, setDetails] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Modal State
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [inviteForm, setInviteForm] = useState({ candidate_name: "", candidate_email: "", job_title: "" });
+  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+
+  const fetchInterviews = () => {
+    fetch(`${BACKEND_URL}/api/interviews`)
+      .then((res) => res.json())
+      .then((data) => {
+        setInterviews(data);
+        setLoading(false);
+      })
+      .catch((err) => console.error(err));
+  };
+
+  useEffect(() => {
+    fetchInterviews();
+  }, []);
+
+  const loadDetails = async (id: string) => {
+    setLoading(true);
+    setSelectedId(id);
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/interviews/${id}`);
+      const data = await res.json();
+      setDetails(data);
+    } catch (err) {
+      console.error(err);
+    }
+    setLoading(false);
+  };
+
+  const closeDetails = () => {
+    setSelectedId(null);
+    setDetails(null);
+  };
+
+  const handleCreateInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsCreating(true);
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/interviews`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(inviteForm),
+      });
+      const data = await res.json();
+      
+      console.log("[DEBUG] Backend response for invite:", data);
+
+      // Explicitly check if ID exists
+      if (data && data.id) {
+        const link = `${window.location.origin}?id=${data.id}`;
+        setGeneratedLink(link);
+        fetchInterviews(); // Refresh list
+      } else {
+        alert("Failed to generate link. Backend returned: " + JSON.stringify(data));
+      }
+    } catch (err) {
+      console.error("[DEBUG] Network error generating link:", err);
+      alert("Network error generating link. Check console.");
+    }
+    setIsCreating(false);
+  };
+
+  const copyToClipboard = () => {
+    if (generatedLink) {
+      navigator.clipboard.writeText(generatedLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  if (loading && !interviews.length) {
+    return <div className="text-zinc-400 p-8 text-center animate-pulse">Loading dashboard data...</div>;
+  }
+
+  // --- DETAIL VIEW ---
+  if (selectedId && details) {
+    const { interview, transcripts } = details;
+    const evalData = interview.evaluation_data;
+
+    return (
+      <div className="max-w-6xl mx-auto animate-fade-in w-full pb-12">
+        <button onClick={closeDetails} className="flex items-center space-x-2 text-zinc-400 hover:text-white mb-6 transition-colors">
+          <ArrowLeft className="w-4 h-4" /> <span>Back to Leaderboard</span>
+        </button>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          {/* Left Column: Stats & Eval */}
+          <div className="lg:col-span-1 space-y-6">
+            <div className="glass-panel p-6 rounded-2xl border border-white/10">
+              <h2 className="text-2xl font-bold text-white mb-1">{interview.candidate_name || "Anonymous Candidate"}</h2>
+              <p className="text-indigo-400 font-medium flex items-center mb-6"><Briefcase className="w-4 h-4 mr-2" />{interview.job_title}</p>
+              
+              {evalData ? (
+                <div className="space-y-6">
+                  <div className="text-center p-4 bg-zinc-950/50 rounded-xl border border-indigo-500/20">
+                    <div className="text-4xl font-black text-white mb-1">{evalData.overallRating}<span className="text-lg text-zinc-500">/10</span></div>
+                    <div className="text-xs text-zinc-400 uppercase tracking-widest">Overall Score</div>
+                  </div>
+                  
+                  <div>
+                    <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider mb-3">Skill Breakdown</h3>
+                    <div className="space-y-3">
+                      {['communication', 'technicalKnowledge', 'problemSolving', 'confidence'].map(skill => (
+                        <div key={skill} className="flex justify-between items-center text-sm">
+                          <span className="text-zinc-300 capitalize">{skill.replace(/([A-Z])/g, ' $1').trim()}</span>
+                          <span className="font-mono text-indigo-400 font-bold">{evalData[skill]}/10</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-sm font-bold text-emerald-500/80 uppercase tracking-wider mb-2 mt-4">Top Strengths</h3>
+                    <ul className="space-y-2">
+                      {evalData.strengths?.map((s: string, i: number) => (
+                        <li key={i} className="text-sm text-zinc-300 flex items-start"><span className="text-emerald-500 mr-2">✦</span>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  
+                  <div>
+                    <h3 className="text-sm font-bold text-red-400/80 uppercase tracking-wider mb-2">Areas to Improve</h3>
+                    <ul className="space-y-2">
+                      {evalData.weaknesses?.map((w: string, i: number) => (
+                        <li key={i} className="text-sm text-zinc-300 flex items-start"><span className="text-red-400 mr-2">✦</span>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-zinc-500 italic text-sm">No evaluation data available.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Column: Transcript */}
+          <div className="lg:col-span-2 glass-panel p-6 rounded-2xl border border-white/10 h-[800px] flex flex-col">
+            <div className="flex items-center space-x-2 mb-6 border-b border-white/5 pb-4">
+              <MessageSquare className="w-5 h-5 text-zinc-400" />
+              <h3 className="font-semibold text-zinc-200">Session Transcript</h3>
+            </div>
+            
+            <div className="flex-1 overflow-y-auto custom-scrollbar space-y-6 pr-4">
+              {transcripts?.filter((m: any) => m.role !== 'system').map((msg: any, index: number) => (
+                <div key={index} className={`flex flex-col ${msg.role === 'candidate' ? 'items-end' : 'items-start'}`}>
+                  <span className={`text-[11px] font-bold mb-1.5 uppercase tracking-wider ${msg.role === 'candidate' ? 'text-indigo-400' : 'text-zinc-500'}`}>
+                    {msg.role === 'candidate' ? 'Candidate' : 'AI Interviewer'}
+                  </span>
+                  <div className={`p-4 rounded-2xl max-w-[85%] text-sm leading-relaxed shadow-md ${
+                    msg.role === 'candidate' 
+                      ? 'bg-indigo-600 text-white rounded-tr-sm' 
+                      : 'bg-zinc-800/80 border border-white/5 text-zinc-200 rounded-tl-sm'
+                  }`}>
+                    <pre className="whitespace-pre-wrap font-sans">{msg.content}</pre>
+                    {msg.audio_url && msg.role === 'candidate' && (
+                      <audio controls src={msg.audio_url} className="h-8 w-full mt-3 rounded-md opacity-90 filter invert sepia hue-rotate-180" />
+                    )}
+                  </div>
+                </div>
+              ))}
+              {(!transcripts || transcripts.length === 0) && (
+                 <div className="h-full flex items-center justify-center text-zinc-500 italic">No conversation recorded yet.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- LIST VIEW ---
+  return (
+    <div className="max-w-5xl mx-auto w-full animate-fade-in pb-12 relative">
+      <div className="mb-8 flex justify-between items-end">
+        <div>
+          <h1 className="text-3xl font-bold text-white mb-2 flex items-center"><Users className="w-8 h-8 mr-3 text-indigo-400"/> Candidate Leaderboard</h1>
+          <p className="text-zinc-400">Review completed interviews or invite new candidates.</p>
+        </div>
+        <button 
+          onClick={() => { setShowInviteModal(true); setGeneratedLink(null); setInviteForm({candidate_name: "", candidate_email: "", job_title: ""}); }}
+          className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] flex items-center space-x-2"
+        >
+          <Plus className="w-4 h-4" /> <span>Invite Candidate</span>
+        </button>
+      </div>
+
+      <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-white/5 bg-white/5">
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Candidate</th>
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Status</th>
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Date</th>
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">AI Score</th>
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/5">
+            {interviews.map((int) => (
+              <tr key={int.id} className="hover:bg-white/5 transition-colors group">
+                <td className="p-4">
+                  <div className="font-medium text-zinc-200">{int.candidate_name || "Anonymous"}</div>
+                  <div className="text-xs text-zinc-500 flex items-center mt-1"><Briefcase className="w-3 h-3 mr-1"/>{int.job_title}</div>
+                </td>
+                <td className="p-4">
+                  <span className={`px-2 py-1 text-xs rounded-full font-medium ${
+                    int.status === 'completed' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 
+                    int.status === 'active' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' :
+                    'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                  }`}>
+                    {int.status}
+                  </span>
+                </td>
+                <td className="p-4 text-sm text-zinc-400 flex items-center"><Calendar className="w-4 h-4 mr-2 opacity-50"/> {new Date(int.started_at).toLocaleDateString()}</td>
+                <td className="p-4">
+                  {int.evaluation_data ? (
+                    <div className="flex items-center space-x-2">
+                      <Activity className="w-4 h-4 text-indigo-400"/>
+                      <span className="font-bold text-white">{int.evaluation_data.overallRating}<span className="text-zinc-500 text-xs">/10</span></span>
+                    </div>
+                  ) : (
+                    <span className="text-zinc-600 text-sm">--</span>
+                  )}
+                </td>
+                <td className="p-4 text-right">
+                  <button onClick={() => loadDetails(int.id)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
+                    Review <ChevronRight className="w-4 h-4 ml-1" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {interviews.length === 0 && (
+              <tr><td colSpan={5} className="p-8 text-center text-zinc-500">No interviews found.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Invite Modal Overlay */}
+      {showInviteModal && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-zinc-900 border border-white/10 rounded-2xl p-6 w-full max-w-md shadow-2xl animate-fade-in relative">
+            <h2 className="text-xl font-bold text-white mb-4 flex items-center"><LinkIcon className="w-5 h-5 mr-2 text-indigo-400"/> Generate Invite Link</h2>
+            
+            {!generatedLink ? (
+              <form onSubmit={handleCreateInvite} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Name</label>
+                  <input required type="text" value={inviteForm.candidate_name} onChange={e => setInviteForm({...inviteForm, candidate_name: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2.5 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Jane Doe" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Job Title</label>
+                  <input required type="text" value={inviteForm.job_title} onChange={e => setInviteForm({...inviteForm, job_title: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2.5 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Senior Frontend Engineer" />
+                </div>
+                <div className="flex justify-end space-x-3 mt-6">
+                  <button type="button" onClick={() => setShowInviteModal(false)} className="px-4 py-2 text-zinc-400 hover:text-white transition-colors">Cancel</button>
+                  <button type="submit" disabled={isCreating} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50 flex items-center">
+                    {isCreating ? "Generating..." : "Generate Link"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-6">
+                <div className="bg-zinc-950 border border-emerald-500/30 rounded-xl p-4 text-center">
+                  <p className="text-emerald-400 font-medium mb-3">Interview Created Successfully!</p>
+                  <div className="flex items-center space-x-2 bg-zinc-900 border border-zinc-800 rounded-lg p-2">
+                    <input readOnly value={generatedLink} className="flex-1 bg-transparent text-zinc-300 text-sm outline-none px-2" />
+                    <button onClick={copyToClipboard} className="p-2 bg-zinc-800 hover:bg-zinc-700 rounded-md text-zinc-300 transition-colors">
+                      {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button onClick={() => setShowInviteModal(false)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg transition-colors">Close</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

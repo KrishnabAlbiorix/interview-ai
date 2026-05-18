@@ -23,8 +23,8 @@ interface InterviewState {
   codeOutput: string;
 
   // Actions
-  startSession: () => Promise<void>;
-  submitCandidateAnswer: (text: string) => Promise<void>;
+  startSession: (targetInterviewId?: string) => Promise<void>;
+  submitCandidateAnswer: (text: string, audioBase64?: string) => Promise<void>;
   endSession: () => Promise<void>;
   setAiSpeaking: (isSpeaking: boolean) => void;
   setMicrophoneActive: (isActive: boolean) => void;
@@ -52,10 +52,10 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   language: "javascript",
   codeOutput: "",
 
-  startSession: async () => {
+  startSession: async (targetInterviewId?: string) => {
     try {
       set({ status: "idle", error: null, isAiThinking: true });
-      const { interviewId, greeting } = await api.startInterview();
+      const { interviewId, greeting } = await api.startInterview(targetInterviewId);
       
       set({
         status: "active",
@@ -71,7 +71,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     }
   },
 
-  submitCandidateAnswer: async (text: string) => {
+  submitCandidateAnswer: async (text: string, audioBase64?: string) => {
     const { interviewId, history } = get();
     if (!interviewId) return;
 
@@ -80,15 +80,12 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       isAiThinking: true,
       error: null,
     });
-    
     try {
-      const { response } = await api.sendChat(interviewId, text);
-      
+      const { response } = await api.sendChat(interviewId, text, audioBase64);
       set((state) => ({
         history: [...state.history, { role: "ai", content: response }],
         isAiThinking: false,
       }));
-      
     } catch (error: any) {
       set({
         error: error.message || "Failed to get AI response",

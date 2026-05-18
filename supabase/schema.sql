@@ -1,13 +1,19 @@
--- Enable UUID extension if not already enabled
-create extension if not exists "uuid-ossp";
+-- Drop existing tables to recreate with updated constraints
+drop table if exists public.transcripts cascade;
+drop table if exists public.interviews cascade;
 
 -- ==========================================
 -- Table: interviews
--- Tracks the active and completed interview sessions.
+-- Tracks the active and completed interview sessions, candidate details, and final evaluations.
 -- ==========================================
 create table public.interviews (
     id uuid primary key default uuid_generate_v4(),
-    status text not null default 'active' check (status in ('active', 'completed', 'cancelled')),
+    job_title text default 'Software Engineer',
+    candidate_name text,
+    candidate_email text,
+    status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled')),
+    recording_url text,
+    evaluation_data jsonb,
     started_at timestamp with time zone default timezone('utc'::text, now()) not null,
     ended_at timestamp with time zone
 );
@@ -26,8 +32,6 @@ create table public.transcripts (
 
 -- ==========================================
 -- Security: Row Level Security (RLS) Policies
--- Because there is no auth (anyone can interview), we allow anonymous access 
--- but rely on the generated UUIDs to keep sessions practically private.
 -- ==========================================
 alter table public.interviews enable row level security;
 alter table public.transcripts enable row level security;

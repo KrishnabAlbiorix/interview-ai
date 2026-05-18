@@ -1,43 +1,35 @@
-// ==========================================
-// File: react/src/App.tsx
-// ==========================================
-
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInterviewStore } from "./store/useInterviewStore";
 import { useSpeech } from "./hooks/useSpeech";
 import {
-  Mic,
-  MicOff,
-  Play,
-  Square,
-  Volume2,
-  Code2,
-  LayoutPanelLeft,
-  Activity,
-  CheckCircle2,
-  BrainCircuit,
-  MessageSquare,
-  Loader2
+  Mic, MicOff, Play, Square, Volume2, Code2, LayoutPanelLeft,
+  Activity, CheckCircle2, BrainCircuit, MessageSquare, Loader2, LayoutDashboard
 } from "lucide-react";
 import { CodeEditor } from "./components/CodeEditor";
+import { Dashboard } from "./components/Dashboard";
 
 export default function App() {
   const { status, error, clearError, isCodingMode } = useInterviewStore();
+  const [view, setView] = useState<"candidate" | "dashboard">("candidate");
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-300 font-sans selection:bg-indigo-500/30">
-      
-      {/* Premium subtle background glow */}
       <div className="fixed top-0 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-indigo-500/10 blur-[120px] pointer-events-none rounded-full"></div>
 
-      <main className={`relative z-10 mx-auto p-6 h-full flex flex-col justify-center min-h-screen transition-all duration-700 ${isCodingMode ? "max-w-[95rem]" : "max-w-5xl"}`}>
+      <main className={`relative z-10 mx-auto p-6 h-full flex flex-col pt-24 min-h-screen transition-all duration-700 ${isCodingMode && view === "candidate" ? "max-w-[95rem]" : "max-w-6xl"}`}>
         
-        {/* Top Branding Bar */}
-        <header className="absolute top-0 left-0 right-0 p-6 flex justify-between items-center opacity-80">
+        <header className="absolute top-0 left-0 right-0 p-6 flex justify-between items-center bg-[#09090b]/80 backdrop-blur-md border-b border-white/5 z-50">
           <div className="flex items-center space-x-2">
             <BrainCircuit className="w-6 h-6 text-indigo-400" />
             <span className="font-semibold text-zinc-100 tracking-wide">Albiorix Tech Assessment</span>
           </div>
+          <button 
+            onClick={() => setView(view === "candidate" ? "dashboard" : "candidate")}
+            className="flex items-center space-x-2 px-4 py-2 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-lg text-sm font-medium transition-colors"
+          >
+            {view === "candidate" ? <LayoutDashboard className="w-4 h-4 text-indigo-400" /> : <BrainCircuit className="w-4 h-4 text-indigo-400" />}
+            <span>{view === "candidate" ? "Recruiter Dashboard" : "Candidate View"}</span>
+          </button>
         </header>
 
         {error && (
@@ -46,15 +38,19 @@ export default function App() {
               <Activity className="w-5 h-5" />
               <span className="font-medium">{error}</span>
             </div>
-            <button onClick={clearError} className="p-1 hover:bg-red-500/10 rounded-md transition-colors">
-              ×
-            </button>
+            <button onClick={clearError} className="p-1 hover:bg-red-500/10 rounded-md transition-colors">×</button>
           </div>
         )}
 
-        {status === "idle" && <WelcomeScreen />}
-        {status === "active" && <ActiveInterviewScreen />}
-        {status === "completed" && <ReportScreen />}
+        {view === "dashboard" ? (
+          <Dashboard />
+        ) : (
+          <div className="flex flex-col items-center justify-center flex-1 w-full mt-[-60px]">
+            {status === "idle" && <WelcomeScreen />}
+            {status === "active" && <ActiveInterviewScreen />}
+            {status === "completed" && <ReportScreen />}
+          </div>
+        )}
       </main>
     </div>
   );
@@ -65,19 +61,32 @@ export default function App() {
 // ==========================================
 function WelcomeScreen() {
   const { startSession, isAiThinking } = useInterviewStore();
+  
+  // Read target ID from URL if it exists
+  const queryParams = new URLSearchParams(window.location.search);
+  let targetId = queryParams.get("id");
+  
+  // Protect against stringified undefined/null
+  if (targetId === "undefined" || targetId === "null" || targetId === "") {
+    targetId = null;
+  }
 
   return (
-    <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto animate-fade-in shadow-2xl">
+    <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl">
       <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
         <BrainCircuit className="w-10 h-10 text-indigo-400" />
       </div>
       <h1 className="text-4xl font-bold text-zinc-100 mb-4 tracking-tight">AI Engineering Interview</h1>
       <p className="text-zinc-400 text-lg mb-10 leading-relaxed">
-        This automated platform will evaluate your technical capabilities and problem-solving skills in real-time. Please ensure you are in a quiet environment with a working microphone.
+        {targetId 
+          ? "You have been invited to complete a technical assessment. The AI interviewer is ready." 
+          : "This automated platform will evaluate your technical capabilities and problem-solving skills in real-time."}
+        <br/><br/>
+        Please ensure you are in a quiet environment with a working microphone.
       </p>
       
       <button
-        onClick={startSession}
+        onClick={() => startSession(targetId || undefined)}
         disabled={isAiThinking}
         className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
       >
@@ -93,61 +102,35 @@ function WelcomeScreen() {
 }
 
 // ==========================================
-// SCREEN 2: Active Interview Loop (Polished with Live Question)
+// SCREEN 2: Active Interview Loop
 // ==========================================
 function ActiveInterviewScreen() {
-  const {
-    history,
-    isAiThinking,
-    isAiSpeaking,
-    endSession,
-    isCodingMode,
-    toggleCodingMode,
-  } = useInterviewStore();
-
+  const { history, isAiThinking, isAiSpeaking, endSession, isCodingMode, toggleCodingMode } = useInterviewStore();
   const { speak, isListening, cancelSpeech } = useSpeech();
   const lastSpokenIndex = useRef(-1);
-
-  // Extract the most recent AI message to display on screen
   const currentQuestion = [...history].reverse().find(msg => msg.role === "ai")?.content || "";
 
   useEffect(() => {
     const lastMessageIndex = history.length - 1;
     const lastMessage = history[lastMessageIndex];
-    if (
-      lastMessage &&
-      lastMessage.role === "ai" &&
-      lastMessageIndex > lastSpokenIndex.current
-    ) {
+    if (lastMessage && lastMessage.role === "ai" && lastMessageIndex > lastSpokenIndex.current) {
       lastSpokenIndex.current = lastMessageIndex;
       speak(lastMessage.content);
     }
   }, [history, speak]);
 
-  const handleEnd = () => {
-    cancelSpeech();
-    endSession();
-  };
+  const handleEnd = () => { cancelSpeech(); endSession(); };
 
   return (
-    <div className={`flex gap-6 h-[80vh] mt-8 animate-fade-in ${isCodingMode ? "flex-row" : "flex-col max-w-4xl mx-auto w-full"}`}>
-      
-      {/* Voice Interface Column */}
+    <div className={`flex gap-6 h-[80vh] w-full animate-fade-in ${isCodingMode ? "flex-row" : "flex-col max-w-4xl mx-auto"}`}>
       <div className={`flex flex-col glass-panel rounded-2xl overflow-hidden relative shadow-2xl ${isCodingMode ? "w-[400px] flex-shrink-0" : "w-full h-full"}`}>
-        
-        {/* Status Indicator */}
         <div className="absolute top-5 left-6 right-6 flex justify-between items-center z-20">
           <div className="flex items-center space-x-2 bg-zinc-900/80 px-3 py-1.5 rounded-full border border-zinc-700/50">
              <div className={`w-2 h-2 rounded-full ${isAiThinking ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'}`}></div>
-             <span className="text-xs font-medium text-zinc-300 uppercase tracking-widest">
-               {isAiThinking ? "Processing" : "Live"}
-             </span>
+             <span className="text-xs font-medium text-zinc-300 uppercase tracking-widest">{isAiThinking ? "Processing" : "Live"}</span>
           </div>
         </div>
-
         <div className="flex-1 flex flex-col items-center justify-center p-8 relative z-10 overflow-y-auto custom-scrollbar">
-          
-          {/* AI Visualizer */}
           <div className={`relative transition-all duration-700 mb-8 ${isAiSpeaking ? "scale-110" : "scale-100"}`}>
             {isAiSpeaking && (
               <>
@@ -159,52 +142,31 @@ function ActiveInterviewScreen() {
               {isAiThinking ? <Loader2 className="w-10 h-10 animate-spin" /> : <Volume2 className="w-10 h-10" />}
             </div>
           </div>
-
-          {/* Live Question Display */}
           {currentQuestion && !isAiThinking && (
             <div className="bg-zinc-900/50 border border-indigo-500/20 rounded-xl p-5 mb-8 max-w-xl text-center shadow-lg shadow-indigo-500/5 animate-fade-in">
-              <p className="text-zinc-200 text-lg font-medium leading-relaxed">
-                "{currentQuestion}"
-              </p>
+              <p className="text-zinc-200 text-lg font-medium leading-relaxed">"{currentQuestion}"</p>
             </div>
           )}
-
           <h2 className={`text-lg font-medium transition-colors tracking-wide ${isAiSpeaking ? "text-indigo-400" : isAiThinking ? "text-amber-400" : "text-zinc-500"}`}>
             {isAiThinking ? "Analyzing response..." : isAiSpeaking ? "Interviewer is speaking" : "Waiting for your answer..."}
           </h2>
-
-          {/* Candidate Mic Status */}
           <div className={`mt-8 flex flex-col items-center transition-all duration-500 ${isListening ? "opacity-100 translate-y-0" : "opacity-40 translate-y-2"}`}>
             <div className={`p-4 rounded-full mb-3 ${isListening ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-zinc-800/50 text-zinc-500"}`}>
               {isListening ? <Mic className="w-6 h-6" /> : <MicOff className="w-6 h-6" />}
             </div>
-            <p className="text-sm font-medium tracking-wide">
-              {isListening ? "Listening... (Pause to submit)" : "Microphone off"}
-            </p>
+            <p className="text-sm font-medium tracking-wide">{isListening ? "Listening... (Pause to submit)" : "Microphone off"}</p>
           </div>
         </div>
-
-        {/* Toolbar */}
         <div className="bg-zinc-950/80 p-4 flex gap-3 border-t border-white/5 z-10">
-          <button
-            onClick={toggleCodingMode}
-            className="flex-1 px-4 py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-zinc-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm"
-          >
+          <button onClick={toggleCodingMode} className="flex-1 px-4 py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-zinc-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm">
             {isCodingMode ? <LayoutPanelLeft className="w-4 h-4 text-indigo-400" /> : <Code2 className="w-4 h-4 text-indigo-400" />}
             <span>{isCodingMode ? "Close Editor" : "Open Editor"}</span>
           </button>
-
-          <button
-            onClick={handleEnd}
-            className="px-6 py-3 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 hover:text-red-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm"
-          >
-            <Square className="w-4 h-4 fill-current" />
-            <span>End Interview</span>
+          <button onClick={handleEnd} className="px-6 py-3 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 hover:text-red-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm">
+            <Square className="w-4 h-4 fill-current" /><span>End Interview</span>
           </button>
         </div>
       </div>
-
-      {/* Code Editor Column */}
       {isCodingMode && (
         <div className="flex-1 h-full animate-fade-in rounded-2xl overflow-hidden shadow-2xl border border-white/5">
           <CodeEditor />
@@ -214,24 +176,18 @@ function ActiveInterviewScreen() {
   );
 }
 
-
 // ==========================================
 // SCREEN 3: Report / Transcript Screen
 // ==========================================
 function ReportScreen() {
   const { history } = useInterviewStore();
-
   const evalIndex = history.findIndex(msg => msg.role === 'system' && msg.content.includes('=== FINAL EVALUATION REPORT ==='));
   const hasEval = evalIndex !== -1;
-  
-  const evaluationText = hasEval 
-    ? history[evalIndex].content.replace('=== FINAL EVALUATION REPORT ===', '').trim() 
-    : "Evaluation data is currently unavailable.";
-    
+  const evaluationText = hasEval ? history[evalIndex].content.replace('=== FINAL EVALUATION REPORT ===', '').trim() : "Evaluation data is currently unavailable.";
   const displayHistory = history.filter((_, index) => index !== evalIndex);
 
   return (
-    <div className="glass-panel rounded-3xl p-10 max-w-6xl mx-auto animate-fade-in mt-12 shadow-2xl">
+    <div className="glass-panel rounded-3xl p-10 max-w-6xl mx-auto w-full animate-fade-in shadow-2xl">
       <div className="flex justify-between items-end mb-10 pb-8 border-b border-white/10">
         <div>
           <div className="flex items-center space-x-3 mb-2">
@@ -240,63 +196,39 @@ function ReportScreen() {
           </div>
           <p className="text-zinc-400 text-lg ml-11">Review your automated evaluation and session transcript.</p>
         </div>
-        <button 
-            onClick={() => window.location.reload()} 
-            className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-95 shadow-[0_0_20px_rgba(79,70,229,0.3)] flex items-center space-x-2"
-        >
+        <button onClick={() => window.location.reload()} className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-95 shadow-[0_0_20px_rgba(79,70,229,0.3)] flex items-center space-x-2">
             <span>Start New Session</span>
         </button>
       </div>
-      
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-10">
-        
-        {/* Left Column: AI Evaluation (Takes up 2/5 of the grid) */}
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-zinc-900/80 rounded-2xl p-8 border border-indigo-500/20 relative overflow-hidden h-full shadow-lg">
              <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
-             
              <div className="flex items-center space-x-3 mb-6 relative z-10">
                <Activity className="w-5 h-5 text-indigo-400" />
                <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest">Performance Insights</h3>
              </div>
-             
              <div className="relative z-10 text-zinc-300 text-sm leading-relaxed">
-               <pre className="whitespace-pre-wrap font-sans">
-                 {evaluationText}
-               </pre>
+               <pre className="whitespace-pre-wrap font-sans">{evaluationText}</pre>
              </div>
           </div>
         </div>
-
-        {/* Right Column: Transcript (Takes up 3/5 of the grid) */}
         <div className="lg:col-span-3 flex flex-col h-[600px]">
            <div className="flex items-center space-x-3 mb-6">
              <MessageSquare className="w-5 h-5 text-zinc-500" />
              <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-widest">Session Transcript</h3>
            </div>
-           
            <div className="flex-1 bg-zinc-950/50 rounded-2xl border border-white/5 p-6 overflow-y-auto custom-scrollbar space-y-6">
             {displayHistory.map((msg, index) => (
               <div key={index} className={`flex flex-col ${msg.role === 'candidate' ? 'items-end' : 'items-start'}`}>
                 <span className={`text-[11px] font-bold mb-1.5 uppercase tracking-wider ${msg.role === 'candidate' ? 'text-indigo-400' : 'text-zinc-500'}`}>
                   {msg.role === 'candidate' ? 'You' : 'AI Interviewer'}
                 </span>
-                <div className={`p-4 rounded-2xl max-w-[85%] text-sm leading-relaxed shadow-md ${
-                  msg.role === 'candidate' 
-                    ? 'bg-indigo-600 text-white rounded-tr-sm' 
-                    : 'bg-zinc-800/80 border border-white/5 text-zinc-200 rounded-tl-sm'
-                }`}>
+                <div className={`p-4 rounded-2xl max-w-[85%] text-sm leading-relaxed shadow-md ${msg.role === 'candidate' ? 'bg-indigo-600 text-white rounded-tr-sm' : 'bg-zinc-800/80 border border-white/5 text-zinc-200 rounded-tl-sm'}`}>
                   <pre className="whitespace-pre-wrap font-sans">{msg.content}</pre>
                 </div>
               </div>
             ))}
-            
-            {displayHistory.length === 0 && (
-              <div className="h-full flex flex-col items-center justify-center text-zinc-600">
-                <MessageSquare className="w-12 h-12 mb-4 opacity-20" />
-                <p>No conversation history recorded.</p>
-              </div>
-            )}
           </div>
         </div>
       </div>

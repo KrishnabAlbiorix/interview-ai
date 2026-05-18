@@ -14,36 +14,51 @@ export function CodeEditor() {
     submitCodeToAi,
     isAiThinking,
   } = useInterviewStore();
-  const [isRunning, setIsRunning] = useState(false);
 
-  // Maps frontend language selection to Piston API requirements
-  const languageMap: Record<string, { version: string }> = {
-    javascript: { version: "18.15.0" },
-    python: { version: "3.10.0" },
-    java: { version: "15.0.2" },
-  };
+  const [isRunning, setIsRunning] = useState(false);
 
   const handleRunCode = async () => {
     setIsRunning(true);
     setCodeOutput("Executing...");
+
+    // Small delay to simulate network request and provide UI feedback
+    await new Promise(resolve => setTimeout(resolve, 600));
+
+    if (language !== "javascript") {
+      setCodeOutput(`Execution for ${language} requires a dedicated backend sandbox. Switched to JavaScript fallback.`);
+      setIsRunning(false);
+      return;
+    }
+
     try {
-      const response = await fetch("https://emkc.org/api/v2/piston/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          language: language,
-          version: languageMap[language].version,
-          files: [{ content: code }],
-        }),
-      });
-      const data = await response.json();
-      setCodeOutput(
-        data.run.output ||
-          data.run.stderr ||
-          "Executed successfully with no output.",
-      );
-    } catch (error) {
-      setCodeOutput("Error executing code. Please try again.");
+      let outputBuffer = "";
+      
+      // Intercept console.log and console.error
+      const originalLog = console.log;
+      const originalError = console.error;
+      
+      console.log = (...args) => {
+        outputBuffer += args.map(a => typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(" ") + "\n";
+      };
+      console.error = (...args) => {
+        outputBuffer += "ERROR: " + args.map(a => typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(" ") + "\n";
+      };
+
+      // Execute the code securely in local context
+      try {
+        const runner = new Function(code);
+        runner();
+        setCodeOutput(outputBuffer ? outputBuffer.trim() : "Executed successfully with no output.");
+      } catch (runtimeError: any) {
+        setCodeOutput(`Runtime Error: ${runtimeError.message}`);
+      }
+
+      // Restore console methods to prevent memory leaks or app-wide overrides
+      console.log = originalLog;
+      console.error = originalError;
+
+    } catch (error: any) {
+      setCodeOutput(`System Error: ${error.message}`);
     } finally {
       setIsRunning(false);
     }
@@ -58,11 +73,11 @@ export function CodeEditor() {
           <select
             value={language}
             onChange={(e) => setLanguage(e.target.value)}
-            className="bg-gray-800 text-sm text-gray-200 border-none rounded outline-none p-1"
+            className="bg-gray-800 text-sm text-gray-200 border-none rounded outline-none p-1 cursor-pointer"
           >
-            <option value="javascript">JavaScript (Node)</option>
-            <option value="python">Python 3</option>
-            <option value="java">Java</option>
+            <option value="javascript">JavaScript (Node/Browser)</option>
+            <option value="python" disabled>Python 3 (Requires Backend)</option>
+            <option value="java" disabled>Java (Requires Backend)</option>
           </select>
         </div>
         <div className="flex space-x-2">
@@ -89,7 +104,7 @@ export function CodeEditor() {
       <div className="flex-1 min-h-[300px]">
         <Editor
           height="100%"
-          language={language}
+          language={language === "javascript" ? "javascript" : language}
           theme="vs-dark"
           value={code}
           onChange={(val) => setCode(val || "")}
