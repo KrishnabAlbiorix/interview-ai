@@ -1,16 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { useInterviewStore } from "./store/useInterviewStore";
+import { useAuthStore } from "./store/useAuthStore";
 import { useSpeech } from "./hooks/useSpeech";
 import {
   Mic, MicOff, Play, Square, Volume2, Code2, LayoutPanelLeft,
-  Activity, CheckCircle2, BrainCircuit, MessageSquare, Loader2, LayoutDashboard
+  Activity, CheckCircle2, BrainCircuit, MessageSquare, Loader2, LayoutDashboard,
+  AlertTriangle, WifiOff
 } from "lucide-react";
 import { CodeEditor } from "./components/CodeEditor";
 import { Dashboard } from "./components/Dashboard";
+import { Auth } from "./components/Auth";
+import { useInterviewStability } from "./hooks/useInterviewStability";
 
 export default function App() {
   const { status, error, clearError, isCodingMode } = useInterviewStore();
   const [view, setView] = useState<"candidate" | "dashboard">("candidate");
+  
+  // Auth Integration
+  const { user, loading: authLoading, checkUser, signOut } = useAuthStore();
+
+  // Stability & Anti-Cheat Integration
+  const { isOffline, showCheatWarning, tabViolations } = useInterviewStability(status === "active");
+
+  useEffect(() => {
+    checkUser();
+  }, [checkUser]);
 
   return (
     <div className="min-h-screen bg-[#09090b] text-zinc-300 font-sans selection:bg-indigo-500/30">
@@ -23,27 +37,58 @@ export default function App() {
             <BrainCircuit className="w-6 h-6 text-indigo-400" />
             <span className="font-semibold text-zinc-100 tracking-wide">Albiorix Tech Assessment</span>
           </div>
-          <button 
-            onClick={() => setView(view === "candidate" ? "dashboard" : "candidate")}
-            className="flex items-center space-x-2 px-4 py-2 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-lg text-sm font-medium transition-colors"
-          >
-            {view === "candidate" ? <LayoutDashboard className="w-4 h-4 text-indigo-400" /> : <BrainCircuit className="w-4 h-4 text-indigo-400" />}
-            <span>{view === "candidate" ? "Recruiter Dashboard" : "Candidate View"}</span>
-          </button>
+          
+          <div className="flex items-center space-x-4">
+            {user && view === "dashboard" && (
+              <button onClick={signOut} className="text-sm text-zinc-400 hover:text-white transition-colors">
+                Sign Out
+              </button>
+            )}
+            <button 
+              onClick={() => setView(view === "candidate" ? "dashboard" : "candidate")}
+              className="flex items-center space-x-2 px-4 py-2 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-lg text-sm font-medium transition-colors"
+            >
+              {view === "candidate" ? <LayoutDashboard className="w-4 h-4 text-indigo-400" /> : <BrainCircuit className="w-4 h-4 text-indigo-400" />}
+              <span>{view === "candidate" ? "Recruiter Dashboard" : "Candidate View"}</span>
+            </button>
+          </div>
         </header>
 
-        {error && (
-          <div className="glass-panel border-red-500/30 text-red-400 p-4 rounded-xl mb-6 flex justify-between items-center animate-fade-in shadow-lg shadow-red-500/5">
-            <div className="flex items-center space-x-3">
-              <Activity className="w-5 h-5" />
-              <span className="font-medium">{error}</span>
+        {/* Global Error & Stability Banners */}
+        <div className="flex flex-col space-y-3 mb-6 z-40 relative mt-4">
+          {error && (
+            <div className="glass-panel border-red-500/30 text-red-400 p-4 rounded-xl flex justify-between items-center animate-fade-in shadow-lg shadow-red-500/5">
+              <div className="flex items-center space-x-3">
+                <Activity className="w-5 h-5" />
+                <span className="font-medium">{error}</span>
+              </div>
+              <button onClick={clearError} className="p-1 hover:bg-red-500/10 rounded-md transition-colors">×</button>
             </div>
-            <button onClick={clearError} className="p-1 hover:bg-red-500/10 rounded-md transition-colors">×</button>
-          </div>
-        )}
+          )}
+
+          {isOffline && (
+            <div className="bg-red-500/10 border border-red-500/30 text-red-400 p-4 rounded-xl flex items-center space-x-3 animate-fade-in shadow-lg shadow-red-500/5">
+              <WifiOff className="w-5 h-5 animate-pulse" />
+              <span className="font-medium">Connection lost. Please check your internet connection. The interview is paused.</span>
+            </div>
+          )}
+
+          {showCheatWarning && view === "candidate" && (
+            <div className="bg-amber-500/10 border border-amber-500/30 text-amber-400 p-4 rounded-xl flex items-center space-x-3 animate-in slide-in-from-top shadow-lg shadow-amber-500/5">
+              <AlertTriangle className="w-5 h-5" />
+              <span className="font-medium">Warning: Tab switching is not permitted during the interview. (Violation {tabViolations})</span>
+            </div>
+          )}
+        </div>
 
         {view === "dashboard" ? (
-          <Dashboard />
+          authLoading ? (
+             <div className="flex justify-center items-center h-64 w-full"><Loader2 className="w-8 h-8 animate-spin text-indigo-400" /></div>
+          ) : user ? (
+             <Dashboard />
+          ) : (
+             <Auth />
+          )
         ) : (
           <div className="flex flex-col items-center justify-center flex-1 w-full mt-[-60px]">
             {status === "idle" && <WelcomeScreen />}

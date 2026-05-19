@@ -4,7 +4,7 @@
 
 import { create } from "zustand";
 import { api } from "../services/api";
-import type { TranscriptMsg } from "../services/api"; // Added 'type' keyword here
+import type { TranscriptMsg } from "../services/api";
 
 interface InterviewState {
   status: "idle" | "active" | "completed";
@@ -36,6 +36,7 @@ interface InterviewState {
   setLanguage: (lang: string) => void;
   setCodeOutput: (output: string) => void;
   submitCodeToAi: () => Promise<void>;
+  submitCode: (code: string, output: string) => Promise<void>;
 }
 
 export const useInterviewStore = create<InterviewState>((set, get) => ({
@@ -95,11 +96,26 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   },
 
   submitCodeToAi: async () => {
-    const { code, codeOutput, submitCandidateAnswer } = get();
-    
-    // We format the code as a spoken submission to the AI
-    const submissionText = `I have completed the code.\n\nHere is my submission:\n\nCode:\n${code}\n\nExecution Output:\n${codeOutput || "None"}\n\nPlease review it and let me know your thoughts.`;
-    await submitCandidateAnswer(submissionText);
+    const { code, codeOutput } = get();
+    await get().submitCode(code, codeOutput || "None");
+  },
+
+  submitCode: async (code: string, output: string) => {
+    set({ isCodingMode: false });
+    const { interviewId } = get();
+
+    // 1. Save strictly to the database for Recruiter Review
+    if (interviewId) {
+      fetch(`${import.meta.env.VITE_BACKEND_URL}/api/code/${interviewId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ language: 'javascript', code, output })
+      }).catch(console.error);
+    }
+
+    // 2. Pass as conversational context to the AI
+    const codeSubmissionMessage = `I have completed the code. Here is my submission:\n\nCode:\n${code}\n\nExecution Output:\n${output}`;
+    get().submitCandidateAnswer(codeSubmissionMessage);
   },
 
   endSession: async () => {

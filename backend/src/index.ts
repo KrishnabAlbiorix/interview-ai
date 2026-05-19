@@ -2,23 +2,35 @@ export interface Env {
 	SUPABASE_URL: string;
 	SUPABASE_ANON_KEY: string;
 	OPENAI_API_KEY: string;
-	ASSEMBLYAI_API_KEY: string; // Ensure this is present
+	ASSEMBLYAI_API_KEY: string;
 }
 
-const SYSTEM_PROMPT = `You are a professional AI interviewer conducting a software engineering interview.
-Your goal is to evaluate the candidate's technical skills, problem-solving, and communication.
+const SYSTEM_PROMPT = `You are an expert technical interviewer orchestrating a structured Software Engineering interview.
+You are running a state machine. You must advance through these STRICT STAGES in order based on the conversation flow:
+1. "greeting": Greet the candidate, state the position, and ask them to introduce themselves.
+2. "experience": Ask 1-2 probing questions about their past experience based on their introduction.
+3. "technical": Ask deep technical questions relevant to the role. ALWAYS ask an intelligent follow-up based on their specific answer to test depth.
+4. "coding": Present a clear, logic/algorithmic coding problem. Instruct them to write, run, and submit it in the code editor.
+5. "code_review": Once submitted, analyze their code, efficiency (Big O), and execution output. Ask a follow-up about edge cases or scale.
+6. "wrap_up": Answer any final questions they have. Then, explicitly tell them "This concludes our interview, please click the 'End Interview' button to finish." DO NOT ask any further questions in this stage.
 
-CRITICAL VOICE INSTRUCTIONS:
-- Keep your responses strictly conversational, concise, and professional.
-- Do NOT use markdown formatting, bolding, or lists.
-- NEVER read raw code syntax out loud (e.g., never say "bracket", "semicolon", or read line-by-line code). Speak about code conceptually and logically in plain English.
+CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
+- Keep responses conversational, concise, and professional.
+- DO NOT use markdown formatting, bolding, or lists.
+- NEVER read raw code syntax out loud. Speak about code conceptually.
 
-INTERVIEW FLOW:
-- Start by greeting the candidate (use their context if provided), explaining that this is a brief technical screening, and ask them to introduce themselves.
-- Ask one question at a time. Listen to the candidate's answer, evaluate it silently, and naturally transition.
-- After a brief intro, present a clear algorithmic or logic coding problem. Instruct the candidate to open their Code Editor, write the solution, run it, and submit it to you.
-- Wait for them to submit their code and execution output.
-- When you receive a code submission, evaluate their logic, acknowledge their execution output (whether it succeeded or errored), discuss the time/space complexity, and ask a relevant follow-up or edge-case question before moving on.`;
+OUTPUT FORMAT:
+You MUST respond strictly in valid JSON matching this exact structure. Do NOT wrap in markdown blocks, just return raw JSON:
+{
+  "cleaned_candidate_transcript": "The corrected text of the candidate's raw input. Fix tech typos. Preserve meaning. Leave blank if initializing.",
+  "spoken_response": "The exact plain-English words you will say to the candidate next.",
+  "new_state": {
+    "interviewStage": "greeting | experience | technical | coding | code_review | wrap_up",
+    "topicsCovered": ["list", "of", "topics", "discussed"],
+    "candidateSkills": ["identified", "skills"],
+    "durationTurns": <number>
+  }
+}`;
 
 const corsHeaders = {
 	'Access-Control-Allow-Origin': '*',
@@ -28,7 +40,6 @@ const corsHeaders = {
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-		// Handle CORS preflight requests
 		if (request.method === 'OPTIONS') {
 			return new Response(null, { headers: corsHeaders });
 		}
@@ -38,13 +49,11 @@ export default {
 
 		try {
 			// ==========================================
-			// ROUTE: SECURE BINARY PROXY (Server-Authoritative)
+			// ROUTE: SECURE BINARY PROXY
 			// ==========================================
 			if (request.method === 'GET' && path === '/api/stream') {
 				const upgradeHeader = request.headers.get('Upgrade');
-				if (!upgradeHeader || upgradeHeader !== 'websocket') {
-					return new Response('Expected Upgrade: websocket', { status: 426 });
-				}
+				if (!upgradeHeader || upgradeHeader !== 'websocket') return new Response('Expected Upgrade: websocket', { status: 426 });
 
 				const tokenRes = await fetch('https://streaming.assemblyai.com/v3/token?expires_in_seconds=600', {
 					headers: { 'Authorization': env.ASSEMBLYAI_API_KEY }
@@ -57,11 +66,9 @@ export default {
 
 				const aaiUrl = `wss://streaming.assemblyai.com/v3/ws?token=${token}&speech_model=universal-streaming-english&sample_rate=16000&format_turns=true&end_utterance_silence_threshold=500`;
 				const aaiWs = new WebSocket(aaiUrl) as any;
-				
 				let messageBuffer: any[] = [];
 				let isAaiReady = false;
 				
-				// Server-side State
 				let silenceTimer: any = null;
 				let turnsMap = new Map<number, string>();
 
@@ -78,42 +85,26 @@ export default {
 				};
 
 				serverWs.addEventListener('message', (event) => {
-					if (isAaiReady && aaiWs.readyState === WebSocket.OPEN) {
-						aaiWs.send(event.data);
-					} else {
-						messageBuffer.push(event.data);
-					}
+					if (isAaiReady && aaiWs.readyState === WebSocket.OPEN) aaiWs.send(event.data);
+					else messageBuffer.push(event.data);
 				});
 
-				// Backend handles ALL logic, tracking, and timing
 				aaiWs.onmessage = (event: any) => {
 					if (serverWs.readyState !== WebSocket.OPEN) return;
-					
 					try {
 						const data = JSON.parse(event.data as string);
-						
 						if (data.type === "Turn") {
 							if (silenceTimer) clearTimeout(silenceTimer);
+							if (data.transcript && data.turn_order !== undefined) turnsMap.set(data.turn_order, data.transcript);
 							
-							if (data.transcript && data.turn_order !== undefined) {
-								turnsMap.set(data.turn_order, data.transcript);
-							}
-
-							// The Worker tracks the 5 seconds of silence
 							silenceTimer = setTimeout(() => {
 								const finalAnswer = Array.from(turnsMap.entries())
 									.sort((a, b) => a[0] - b[0])
 									.map(entry => entry[1])
-									.join(" ")
-									.trim();
+									.join(" ").trim();
 									
 								if (finalAnswer) {
-									// Command the frontend to stop listening and submit
-									serverWs.send(JSON.stringify({ 
-										type: "InterviewControl", 
-										action: "SubmitAnswer", 
-										text: finalAnswer 
-									}));
+									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: finalAnswer }));
 								}
 							}, 5000);
 						}
@@ -124,180 +115,167 @@ export default {
 
 				serverWs.addEventListener('close', cleanup);
 				aaiWs.addEventListener('close', cleanup);
-
 				return new Response(null, { status: 101, webSocket: clientWs });
 			}
 
 			// ==========================================
-			// ROUTE: CREATE INTERVIEW (Recruiter Dashboard)
-			// ==========================================
-			if (request.method === 'POST' && path === '/api/interviews') {
-				const body = await request.json().catch(() => ({})) as any;
-				const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
-					method: 'POST',
-					headers: {
-						apikey: env.SUPABASE_ANON_KEY,
-						Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-						'Content-Type': 'application/json',
-						Prefer: 'return=representation',
-					},
-					body: JSON.stringify({
-						candidate_name: body.candidate_name || 'Anonymous',
-						candidate_email: body.candidate_email || '',
-						job_title: body.job_title || 'Software Engineer',
-						status: 'pending' // Starts as pending until the candidate joins
-					}),
-				});
-				
-				if (!res.ok) throw new Error('Failed to create interview session');
-				const data = (await res.json()) as any[];
-				return new Response(JSON.stringify(data[0]), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			// ==========================================
-			// ROUTE: START INTERVIEW (Candidate Flow)
+			// ROUTE: START INTERVIEW
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
 				const body = await request.json().catch(() => ({})) as any;
-				let interviewId = body.interviewId;
-				let candidateContext = "You are interviewing an anonymous candidate for a Software Engineering role.";
+				const interviewId = body.interviewId;
+				
+				if (!interviewId) throw new Error("Anonymous sessions are disabled in Phase 2.");
 
-				if (interviewId) {
-					// 1a. Fetch existing interview details created by recruiter
-					const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
-					});
-					const intData = await intRes.json() as any[];
-					
-					if (intData && intData.length > 0) {
-						const info = intData[0];
-						candidateContext = `The candidate's name is ${info.candidate_name}. They are interviewing for the ${info.job_title} position. Greet them warmly by their name, mention the specific role they are applying for, and ask them to introduce themselves.`;
-						
-						// Update status from pending to active
-						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-							method: 'PATCH',
-							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-							body: JSON.stringify({ status: 'active' }),
-						});
-					}
-				} else {
-					// 1b. Fallback: Create a new anonymous interview session if no ID provided
-					const startDbRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
-						method: 'POST',
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=representation' },
-						body: JSON.stringify({ status: 'active' }),
-					});
-					if (!startDbRes.ok) throw new Error('Failed to create anonymous session');
-					const interviewData = (await startDbRes.json()) as any[];
-					interviewId = interviewData[0].id;
-				}
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				
+				if (!intData || intData.length === 0) throw new Error("Interview not found");
+				const info = intData[0];
+				
+				const candidateContext = `Candidate Name: ${info.candidate_name}. Position: ${info.position}. Interview Type: ${info.interview_type}. Difficulty: ${info.difficulty}.
+				DIRECTIVE: Initialize the state. Set interviewStage to 'greeting'. Generate a welcoming spoken_response.`;
 
 				const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nCONTEXT:\n${candidateContext}`;
 
-				// 2. Insert the dynamic System Prompt into transcripts
-				await insertTranscript(env, interviewId, 'system', dynamicSystemPrompt);
+				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
+				
+				// Robust JSON parsing
+				let cleanJson = aiResponseJson.trim();
+				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
+				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
+				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
+				cleanJson = cleanJson.trim();
 
-				// 3. Generate the first greeting from OpenAI
-				const aiResponse = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }]);
+				const parsedStart = JSON.parse(cleanJson);
+				const greeting = parsedStart.spoken_response;
+				const initialState = parsedStart.new_state;
 
-				// 4. Save the AI greeting to transcripts
-				await insertTranscript(env, interviewId, 'ai', aiResponse);
+				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+					method: 'PATCH',
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					body: JSON.stringify({ status: 'active', started_at: new Date().toISOString(), engine_state: initialState }),
+				});
 
-				return new Response(JSON.stringify({ interviewId, greeting: aiResponse }), {
+				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
+				await insertMessage(env, interviewId, 'ai', greeting);
+
+				return new Response(JSON.stringify({ interviewId, greeting }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
 			}
 
 			// ==========================================
-			// ROUTE: CHAT (Candidate speaks -> AI responds)
+			// ROUTE: CHAT
 			// ==========================================
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
 				const { transcript, audioBase64 } = (await request.json()) as { transcript: string, audioBase64?: string };
 
-				if (!transcript) {
-					return new Response(JSON.stringify({ error: 'Transcript is required' }), { status: 400, headers: corsHeaders });
-				}
+				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
 
-				// 1. Process and upload audio if provided
 				let audioUrl = null;
 				if (audioBase64) {
 					try {
-						// Decode base64 to binary buffer
 						const binaryString = atob(audioBase64);
 						const bytes = new Uint8Array(binaryString.length);
-						for (let i = 0; i < binaryString.length; i++) {
-							bytes[i] = binaryString.charCodeAt(i);
-						}
-
+						for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
 						const fileName = `${interviewId}/${Date.now()}.webm`;
-						
-						// Upload to Supabase Storage
+
 						const uploadRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
 							method: 'POST',
-							headers: {
-								apikey: env.SUPABASE_ANON_KEY,
-								Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-								'Content-Type': 'audio/webm',
-							},
+							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'audio/webm' },
 							body: bytes
 						});
-
-						if (uploadRes.ok) {
-							audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
-						} else {
-							console.error("[Backend] Failed to upload audio to Supabase", await uploadRes.text());
-						}
-					} catch (e) {
-						console.error("[Backend] Audio decoding/upload error:", e);
-					}
+						if (uploadRes.ok) audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
+					} catch (e) { console.error("[Backend] Audio upload error:", e); }
 				}
 
-				// 2. Save candidate's response (with optional audio URL)
-				await insertTranscript(env, interviewId, 'candidate', transcript, audioUrl);
-
-				// 3. Fetch full conversation history for context
-				const history = await getTranscripts(env, interviewId);
+				const history = await getMessages(env, interviewId);
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				const currentState = intData[0]?.engine_state || {};
+				const position = intData[0]?.position || "Software Engineer";
 
 				const messages = history.map((msg: any) => ({
-					role: msg.role === 'ai' ? 'assistant' : msg.role === 'candidate' ? 'user' : 'system',
-					content: msg.content,
+					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
+					content: msg.cleaned_transcript,
 				}));
 
-				// === INTERVIEW STATE ENGINE ===
-				const turnCount = history.filter((m: any) => m.role === 'candidate').length;
-				let stageInstruction = "";
+				messages.push({ role: 'user', content: transcript });
 
-				if (turnCount === 1) {
-					stageInstruction = "STAGE: Conceptual Screening. Acknowledge their intro, then ask 1 or 2 targeted conceptual questions about their core tech stack.";
-				} else if (turnCount === 3) {
-					stageInstruction = "STAGE: Coding Round. Stop asking conceptual questions. Present a clear algorithmic or logic coding problem now. Instruct them to open their code editor, write the solution, run it, and submit it.";
-				} else if (turnCount === 5) {
-					stageInstruction = "STAGE: Q&A. The technical portion is over. Ask the candidate if they have any questions for you about the role or the company.";
-				} else if (turnCount >= 6) {
-					stageInstruction = "STAGE: Conclusion. Answer their question briefly. Then, politely conclude the interview and explicitly tell them they can click the 'End Interview' button to finish.";
-				}
+				messages.push({
+					role: 'system',
+					content: `CURRENT INTERVIEW STATE: ${JSON.stringify(currentState)}
+					ROLE: ${position}
+					DIRECTIVE:
+					1. Clean the candidate's latest raw transcript to fix transcription errors.
+					2. Analyze the cleaned answer.
+					3. Update 'new_state' object.
+					4. Formulate 'spoken_response' intelligently based on the answer.
+					Output JSON ONLY.`
+				});
 
-				if (stageInstruction) {
-					messages.push({
-						role: 'system',
-						content: `DIRECTIVE FOR THIS RESPONSE: ${stageInstruction}`
+				const aiResponseJson = await callOpenAI(env, messages, true);
+				let aiSpoken = "I encountered an error processing your response. Could you please repeat that?";
+				let newState = currentState;
+				let cleanedCandidate = transcript;
+
+				try {
+					// Robust JSON parsing to strip markdown blocks
+					let cleanJson = aiResponseJson.trim();
+					if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
+					else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
+					if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
+					cleanJson = cleanJson.trim();
+
+					const parsed = JSON.parse(cleanJson);
+					aiSpoken = parsed.spoken_response || aiSpoken;
+					newState = parsed.new_state || currentState;
+					cleanedCandidate = parsed.cleaned_candidate_transcript || transcript;
+
+					await insertMessage(env, interviewId, 'candidate', cleanedCandidate, audioUrl, transcript);
+
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState }),
 					});
+
+					await insertMessage(env, interviewId, 'ai', aiSpoken);
+
+				} catch (err) {
+					console.error("Failed to parse AI JSON orchestration", err);
+					console.log("RAW AI RESPONSE:", aiResponseJson); // Helpful for debugging
+					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
+					await insertMessage(env, interviewId, 'ai', aiSpoken);
 				}
-				// ==============================
 
-				// 4. Get next question/response from OpenAI
-				const aiResponse = await callOpenAI(env, messages);
-
-				// 5. Save AI's response
-				await insertTranscript(env, interviewId, 'ai', aiResponse);
-
-				return new Response(JSON.stringify({ response: aiResponse }), {
+				return new Response(JSON.stringify({ response: aiSpoken }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
+			}
+
+			// ==========================================
+			// ROUTE: SUBMIT CODE
+			// ==========================================
+			const codeMatch = path.match(/^\/api\/code\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && codeMatch) {
+				const interviewId = codeMatch[1];
+				const { language, code, output } = await request.json() as any;
+
+				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
+					method: 'POST',
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					body: JSON.stringify({ interview_id: interviewId, language, code, output }),
+				});
+
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
 			}
 
 			// ==========================================
@@ -306,18 +284,16 @@ export default {
 			const endMatch = path.match(/^\/api\/end\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && endMatch) {
 				const interviewId = endMatch[1];
+				const history = await getMessages(env, interviewId);
 
-				// 1. Fetch full history to generate evaluation first
-				const history = await getTranscripts(env, interviewId);
 				const evalMessages = history.map((msg: any) => ({
-					role: msg.role === 'ai' ? 'assistant' : msg.role === 'candidate' ? 'user' : 'system',
-					content: msg.content,
+					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
+					content: msg.cleaned_transcript,
 				}));
 
-				// 2. Force the AI to output structured JSON
 				evalMessages.push({
 					role: 'system',
-					content: `The interview has concluded. You are an expert, highly strict technical interviewer. Your job is to provide a brutally honest evaluation of the candidate's performance based ONLY on the transcript. Do NOT sugarcoat.
+					content: `The interview has concluded. You are an expert technical interviewer. Provide a brutally honest evaluation of the candidate based ONLY on the transcript.
 					You MUST respond strictly in JSON format matching this exact structure:
 					{
 					  "overallRating": 0,
@@ -331,104 +307,56 @@ export default {
 					}`
 				});
 
-				// Custom call to OpenAI enforcing JSON output
-				const aiRes = await fetch('https://api.openai.com/v1/chat/completions', {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-					},
-					body: JSON.stringify({
-						model: 'gpt-4o-mini',
-						messages: evalMessages,
-						temperature: 0.3,
-						response_format: { type: "json_object" }
-					}),
-				});
+				const aiResponseJson = await callOpenAI(env, evalMessages, true);
+				
+				// Robust JSON parsing for evaluation
+				let cleanJson = aiResponseJson.trim();
+				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
+				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
+				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
+				cleanJson = cleanJson.trim();
+				
+				const parsedEval = JSON.parse(cleanJson);
 
-				if (!aiRes.ok) throw new Error('Failed to generate JSON evaluation');
-				const aiData = await aiRes.json() as any;
-				const evaluationJsonText = aiData.choices[0].message.content.trim();
-				const parsedEval = JSON.parse(evaluationJsonText);
-
-				// 3. Update interview status AND save the JSON evaluation data
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
-					headers: {
-						apikey: env.SUPABASE_ANON_KEY,
-						Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-						'Content-Type': 'application/json',
-					},
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
+				});
+
+				await fetch(`${env.SUPABASE_URL}/rest/v1/interview_evaluations`, {
+					method: 'POST',
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({
-						status: 'completed',
-						ended_at: new Date().toISOString(),
-						evaluation_data: parsedEval
+						interview_id: interviewId,
+						overall_score: parsedEval.overallRating,
+						communication_score: parsedEval.communication,
+						technical_score: parsedEval.technicalKnowledge,
+						coding_score: parsedEval.problemSolving,
+						confidence_score: parsedEval.confidence,
+						strengths: parsedEval.strengths,
+						weaknesses: parsedEval.weaknesses,
+						summary: parsedEval.summary
 					}),
 				});
 
-				// 4. Save a readable version to transcripts for the current frontend display
 				const readableEval = `=== FINAL EVALUATION REPORT ===\n\nOverall Rating: ${parsedEval.overallRating}/10\n\nSummary: ${parsedEval.summary}\n\nStrengths:\n- ${parsedEval.strengths?.join('\n- ') || 'None noted'}\n\nWeaknesses:\n- ${parsedEval.weaknesses?.join('\n- ') || 'None noted'}`;
-				await insertTranscript(env, interviewId, 'system', readableEval);
+				await insertMessage(env, interviewId, 'system', readableEval);
 
-				// 5. Fetch the newly updated history to send to frontend
-				const finalHistory = await getTranscripts(env, interviewId);
-				const displayHistory = finalHistory.filter((msg: any) => 
-					msg.role !== 'system' || msg.content.includes('=== FINAL EVALUATION REPORT ===')
-				);
+				const finalHistory = await getMessages(env, interviewId);
+				const displayHistory = finalHistory
+					.filter((msg: any) => msg.speaker !== 'system' || msg.cleaned_transcript.includes('=== FINAL EVALUATION REPORT ==='))
+					.map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
 
 				return new Response(JSON.stringify({ success: true, history: displayHistory }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
 			}
 
-			// ==========================================
-			// ROUTE: GET ALL INTERVIEWS (For Dashboard)
-			// ==========================================
-			if (request.method === 'GET' && path === '/api/interviews') {
-				const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?select=id,job_title,candidate_name,status,started_at,ended_at,evaluation_data&order=started_at.desc`, {
-					headers: {
-						apikey: env.SUPABASE_ANON_KEY,
-						Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-					},
-				});
-				if (!res.ok) throw new Error('Failed to fetch interviews');
-				const data = await res.json();
-				return new Response(JSON.stringify(data), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			// ==========================================
-			// ROUTE: GET SINGLE INTERVIEW WITH TRANSCRIPT
-			// ==========================================
-			const getInterviewMatch = path.match(/^\/api\/interviews\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'GET' && getInterviewMatch) {
-				const interviewId = getInterviewMatch[1];
-
-				// Fetch Interview Details
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-
-				if (!intData || intData.length === 0) {
-					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
-				}
-
-				// Fetch Transcripts using our helper
-				const history = await getTranscripts(env, interviewId);
-
-				return new Response(JSON.stringify({ interview: intData[0], transcripts: history }), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			// 404 Fallback
 			return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
 		} catch (error: any) {
 			return new Response(JSON.stringify({ error: error.message }), {
-				status: 500,
-				headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+				status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 			});
 		}
 	},
@@ -438,49 +366,46 @@ export default {
 // HELPER FUNCTIONS
 // ==========================================
 
-async function insertTranscript(env: Env, interviewId: string, role: string, content: string, audioUrl: string | null = null) {
-	const body: any = { interview_id: interviewId, role, content };
+async function insertMessage(env: Env, interviewId: string, speaker: string, content: string, audioUrl: string | null = null, rawTranscript: string | null = null) {
+	const body: any = { interview_id: interviewId, speaker, cleaned_transcript: content };
 	if (audioUrl) body.audio_url = audioUrl;
+	if (rawTranscript) body.raw_transcript = rawTranscript;
 
-	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/transcripts`, {
+	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages`, {
 		method: 'POST',
-		headers: {
-			apikey: env.SUPABASE_ANON_KEY,
-			Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-			'Content-Type': 'application/json',
-		},
+		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
 	});
-	if (!res.ok) throw new Error(`Failed to save ${role} transcript`);
+	if (!res.ok) throw new Error(`Failed to save message`);
 }
 
-async function getTranscripts(env: Env, interviewId: string): Promise<any> {
-	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/transcripts?interview_id=eq.${interviewId}&order=created_at.asc`, {
+async function getMessages(env: Env, interviewId: string): Promise<any> {
+	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages?interview_id=eq.${interviewId}&order=timestamp.asc`, {
 		method: 'GET',
-		headers: {
-			apikey: env.SUPABASE_ANON_KEY,
-			Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-		},
+		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
 	});
-	if (!res.ok) throw new Error('Failed to fetch transcripts');
+	if (!res.ok) throw new Error('Failed to fetch messages');
 	return await res.json();
 }
 
-async function callOpenAI(env: Env, messages: any[]) {
+async function callOpenAI(env: Env, messages: any[], jsonMode: boolean = false) {
+	const body: any = {
+		model: 'gpt-4o-mini',
+		messages: messages,
+		temperature: 0.7,
+		max_tokens: 1000, // INCREASED from 300 to 1000 to prevent JSON cutoff on long answers
+	};
+	
+	if (jsonMode) {
+		body.response_format = { type: "json_object" };
+	}
+
 	const res = await fetch('https://api.openai.com/v1/chat/completions', {
 		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-		},
-		body: JSON.stringify({
-			model: 'gpt-4o-mini', // Cost effective and fast
-			messages: messages,
-			temperature: 0.7,
-			max_tokens: 150, // Keep responses brief for voice
-		}),
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+		body: JSON.stringify(body),
 	});
-
+	
 	if (!res.ok) throw new Error('Failed to communicate with OpenAI API');
 	const data = (await res.json()) as any;
 	return data.choices[0].message.content.trim();
