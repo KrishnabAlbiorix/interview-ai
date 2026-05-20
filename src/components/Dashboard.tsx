@@ -3,7 +3,7 @@
 // ==========================================
 
 import { useState, useEffect } from "react";
-import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock, AlertCircle, X } from "lucide-react";
+import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock, AlertCircle, X, XCircle } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
 
@@ -20,9 +20,7 @@ export function Dashboard() {
   // Date calculation for min/max limits
   const today = new Date();
   const minDate = today.toISOString().split('T')[0];
-  const maxDateObj = new Date(today);
-  maxDateObj.setDate(maxDateObj.getDate() + 7);
-  const maxDate = maxDateObj.toISOString().split('T')[0];
+
 
   // Generate array of next 7 days for the custom picker
   const getNext7Days = () => {
@@ -59,8 +57,10 @@ export function Dashboard() {
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [timeError, setTimeError] = useState("");
+  const [isCancelling, setIsCancelling] = useState(false);
   const { user } = useAuthStore();
 
   const fetchInterviews = async () => {
@@ -180,6 +180,33 @@ export function Dashboard() {
       navigator.clipboard.writeText(generatedLink);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const copyExistingLink = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const link = `${window.location.origin}?id=${id}`;
+    navigator.clipboard.writeText(link);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleCancelInterview = async (id: string) => {
+    if (!confirm("Are you sure you want to cancel this interview? This action cannot be undone.")) return;
+    setIsCancelling(true);
+    try {
+      const { error } = await supabase.from('interviews').update({ status: 'cancelled' }).eq('id', id);
+      if (error) throw error;
+      
+      // Update local state to reflect cancellation immediately
+      if (details && details.interview.id === id) {
+        setDetails({ ...details, interview: { ...details.interview, status: 'cancelled' } });
+      }
+      fetchInterviews();
+    } catch (err: any) {
+      alert("Failed to cancel interview: " + err.message);
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -386,9 +413,38 @@ export function Dashboard() {
               <h2 className="text-2xl font-bold text-white mb-1">{interview.candidate_name || "Anonymous Candidate"}</h2>
               <div className="flex flex-wrap gap-2 mb-6">
                  <span className="px-2 py-1 bg-indigo-500/10 text-indigo-400 text-xs rounded-md border border-indigo-500/20 flex items-center"><Briefcase className="w-3 h-3 mr-1" />{interview.position}</span>
+                 <span className={`px-2 py-1 text-xs rounded-md border font-medium ${
+                    interview.status === 'completed' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 
+                    interview.status === 'active' ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' :
+                    interview.status === 'cancelled' ? 'bg-red-500/10 text-red-400 border-red-500/20' :
+                    'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                  }`}>
+                    {interview.status.toUpperCase()}
+                 </span>
                  <span className="px-2 py-1 bg-zinc-800 text-zinc-300 text-xs rounded-md border border-white/10">{interview.interview_type}</span>
                  <span className="px-2 py-1 bg-zinc-800 text-zinc-300 text-xs rounded-md border border-white/10">{interview.difficulty}</span>
               </div>
+
+              {interview.status === 'pending' && (
+                <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
+                  <button onClick={(e) => copyExistingLink(e, interview.id)} className="flex items-center justify-center space-x-2 w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors text-sm font-medium">
+                    {copiedId === interview.id ? <><Check className="w-4 h-4 text-emerald-400"/><span>Link Copied!</span></> : <><LinkIcon className="w-4 h-4"/><span>Copy Invite Link</span></>}
+                  </button>
+                  
+                  {(() => {
+                    const timeUntilStart = new Date(interview.scheduled_at).getTime() - Date.now();
+                    const isCancelable = timeUntilStart > 15 * 60 * 1000; // strictly greater than 15 mins
+                    
+                    return isCancelable ? (
+                      <button onClick={() => handleCancelInterview(interview.id)} disabled={isCancelling} className="flex items-center justify-center space-x-2 w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors text-sm font-medium border border-red-500/20 disabled:opacity-50">
+                        <XCircle className="w-4 h-4" /><span>{isCancelling ? "Cancelling..." : "Cancel Interview"}</span>
+                      </button>
+                    ) : (
+                      <div className="text-center text-xs text-zinc-500 italic mt-1">Cancellation locked (under 15 mins to start).</div>
+                    );
+                  })()}
+                </div>
+              )}
               
               {evalData ? (
                 <div className="space-y-6">
@@ -541,6 +597,7 @@ export function Dashboard() {
                   <span className={`px-3 py-1.5 text-xs rounded-full font-medium ${
                     int.status === 'completed' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 
                     int.status === 'active' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' :
+                    int.status === 'cancelled' ? 'bg-red-500/10 text-red-400 border border-red-500/20' :
                     'bg-amber-500/10 text-amber-400 border border-amber-500/20'
                   }`}>
                     {int.status}
@@ -555,9 +612,20 @@ export function Dashboard() {
                   {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'N/A'}
                 </td>
                 <td className="p-5 text-right">
-                  <button onClick={() => loadDetails(int.id)} className="px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
-                    Review <ChevronRight className="w-4 h-4 ml-1" />
-                  </button>
+                  <div className="flex items-center justify-end space-x-3">
+                    {int.status === 'pending' && (
+                      <button 
+                        onClick={(e) => copyExistingLink(e, int.id)} 
+                        title="Copy Invite Link" 
+                        className="p-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white rounded-lg transition-colors"
+                      >
+                        {copiedId === int.id ? <Check className="w-4 h-4 text-emerald-400" /> : <LinkIcon className="w-4 h-4" />}
+                      </button>
+                    )}
+                    <button onClick={() => loadDetails(int.id)} className="px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
+                      {int.status === 'completed' ? 'Review' : 'Details'} <ChevronRight className="w-4 h-4 ml-1" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
