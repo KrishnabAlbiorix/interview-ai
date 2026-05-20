@@ -157,6 +157,15 @@ export default {
 					}
 				}
 
+				// STRICT CHECK 2.5: Expiration Lockout Enforcement
+				if (info.expires_at && info.status === 'pending') {
+					const expiryTime = new Date(info.expires_at).getTime();
+					const now = new Date().getTime();
+					if (now > expiryTime) {
+						return new Response(JSON.stringify({ error: "This interview link has expired." }), { status: 403, headers: corsHeaders });
+					}
+				}
+
 				// STRICT CHECK 3: Resume Active Session
 				if (info.status === 'active') {
 					const history = await getMessages(env, interviewId);

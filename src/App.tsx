@@ -140,6 +140,7 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
   const [timeMessage, setTimeMessage] = useState("");
   const [interviewStatus, setInterviewStatus] = useState<string>("pending");
   const [isInvalid, setIsInvalid] = useState(!targetId);
+  const [isExpired, setIsExpired] = useState(false);
 
   // Security Auth States
   const [interviewData, setInterviewData] = useState<any>(null);
@@ -170,6 +171,18 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
         setCanStart(false);
         setLoadingInfo(false);
         return;
+      }
+
+      // EXPIRED CHECK
+      if (data.expires_at && data.status === 'pending') {
+        const expiry = new Date(data.expires_at).getTime();
+        const now = new Date().getTime();
+        if (now > expiry) {
+           setIsExpired(true);
+           setCanStart(false);
+           setLoadingInfo(false);
+           return;
+        }
       }
 
       if (data.scheduled_at) {
@@ -259,6 +272,22 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
           This interview session has been cancelled by the recruiter. <br/><br/>
           If you have any questions, please reach out directly to your hiring contact.
+        </p>
+      </div>
+    );
+  }
+
+  // EXPIRED SCREEN
+  if (isExpired) {
+    return (
+      <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-amber-500/20">
+        <div className="w-20 h-20 bg-amber-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-amber-500/20">
+          <Clock className="w-10 h-10 text-amber-400" />
+        </div>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Link Expired</h1>
+        <p className="text-zinc-400 text-lg leading-relaxed mb-6">
+          The designated time window to complete this assessment has closed. <br/><br/>
+          Please contact your recruiter if you need to request a new invitation link.
         </p>
       </div>
     );

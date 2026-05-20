@@ -52,7 +52,8 @@ export function Dashboard() {
     interview_type: "Technical", 
     difficulty: "Medium",
     date: minDate,
-    time: getMinTime(minDate)
+    time: getMinTime(minDate),
+    expiration: "24" // Default 24 hours
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -150,7 +151,14 @@ export function Dashboard() {
 
     setIsCreating(true);
     try {
-      const scheduledAt = new Date(`${inviteForm.date}T${inviteForm.time}`).toISOString();
+      const scheduledAtDate = new Date(`${inviteForm.date}T${inviteForm.time}`);
+      const scheduledAt = scheduledAtDate.toISOString();
+      
+      // Calculate Expiration
+      const expiresAtDate = new Date(scheduledAtDate);
+      expiresAtDate.setHours(expiresAtDate.getHours() + parseInt(inviteForm.expiration));
+      const expiresAt = expiresAtDate.toISOString();
+
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
       const { data, error } = await supabase.from('interviews').insert({
@@ -161,6 +169,7 @@ export function Dashboard() {
         interview_type: inviteForm.interview_type,
         difficulty: inviteForm.difficulty,
         scheduled_at: scheduledAt,
+        expires_at: expiresAt,
         status: 'pending',
         otp: newOtp
       }).select().single();
@@ -226,7 +235,8 @@ export function Dashboard() {
       interview_type: "Technical", 
       difficulty: "Medium", 
       date: minDate, 
-      time: getMinTime(minDate)
+      time: getMinTime(minDate),
+      expiration: "24"
     });
     setTimeError("");
   };
@@ -301,17 +311,33 @@ export function Dashboard() {
 
                 {/* Schedule Section via Modal Trigger */}
                 <div className="space-y-5">
-                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">Schedule Time</h3>
-                  <div className="flex items-center justify-between bg-zinc-950/50 border border-zinc-800 rounded-xl px-5 py-4">
-                    <div className="flex items-center space-x-3 text-zinc-300">
-                      <Clock className="w-5 h-5 text-indigo-400" />
-                      <span className="font-medium">
-                        {new Date(`${inviteForm.date}T${inviteForm.time}`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-                      </span>
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">Schedule & Expiration</h3>
+                  
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Valid For (Expiration)</label>
+                      <select value={inviteForm.expiration} onChange={e => setInviteForm({...inviteForm, expiration: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer">
+                        <option value="1">1 Hour</option>
+                        <option value="24">24 Hours</option>
+                        <option value="48">48 Hours</option>
+                        <option value="72">72 Hours</option>
+                        <option value="168">1 Week</option>
+                      </select>
                     </div>
-                    <button type="button" onClick={() => setShowTimeModal(true)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-sm font-medium rounded-lg transition-colors border border-white/5">
-                      Change Time
-                    </button>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Start Time</label>
+                      <div className="flex items-center justify-between bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-2.5 h-[50px]">
+                        <div className="flex items-center space-x-3 text-zinc-300">
+                          <Clock className="w-4 h-4 text-indigo-400" />
+                          <span className="font-medium text-sm">
+                            {new Date(`${inviteForm.date}T${inviteForm.time}`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                          </span>
+                        </div>
+                        <button type="button" onClick={() => setShowTimeModal(true)} className="px-3 py-1 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-medium rounded-lg transition-colors border border-white/5">
+                          Change
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
