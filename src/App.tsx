@@ -20,6 +20,7 @@ import {
   WifiOff,
   Clock,
   XCircle,
+  Lock,
 } from "lucide-react";
 import { CodeEditor } from "./components/CodeEditor";
 import { Dashboard } from "./components/Dashboard";
@@ -129,19 +130,22 @@ export default function App() {
 }
 
 // ==========================================
-// SCREEN 1: Welcome Screen
-// ==========================================
-// ==========================================
-// SCREEN 1: Welcome Screen (Updated)
+// SCREEN 1: Welcome & Verification Screen
 // ==========================================
 function WelcomeScreen({ targetId }: { targetId: string | null }) {
-  const { startSession, isAiThinking, error } = useInterviewStore();
+  const { startSession, isAiThinking } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
   const [loadingInfo, setLoadingInfo] = useState(true);
   const [timeMessage, setTimeMessage] = useState("");
   const [interviewStatus, setInterviewStatus] = useState<string>("pending");
   const [isInvalid, setIsInvalid] = useState(!targetId);
+
+  // Security Auth States
+  const [interviewData, setInterviewData] = useState<any>(null);
+  const [isVerified, setIsVerified] = useState(false);
+  const [authForm, setAuthForm] = useState({ email: '', otp: '' });
+  const [authError, setAuthError] = useState('');
 
   useEffect(() => {
     if (!targetId) {
@@ -151,27 +155,21 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
     }
     
     const fetchInfo = async () => {
-      const { data, error } = await supabase.from('interviews').select('scheduled_at, status').eq('id', targetId).single();
+      const { data, error } = await supabase.from('interviews').select('*').eq('id', targetId).single();
       
-      // If the interview ID doesn't exist in the database, flag it as invalid
       if (error || !data) {
         setIsInvalid(true);
         setLoadingInfo(false);
         return;
       }
       
+      setInterviewData(data);
       setInterviewStatus(data.status);
       
       if (data.status === 'completed' || data.status === 'cancelled') {
         setCanStart(false);
         setLoadingInfo(false);
         return;
-      }
-
-      if (data.status === 'active') {
-        // AUTO-RESUME MAGIC: The user closed the tab, jump them straight back in.
-        startSession(targetId);
-        return; 
       }
 
       if (data.scheduled_at) {
@@ -183,10 +181,10 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
     };
     
     fetchInfo();
-  }, [targetId, startSession]);
+  }, [targetId]);
 
   useEffect(() => {
-    if (!scheduleTime || interviewStatus !== "pending") return;
+    if (!scheduleTime || interviewStatus !== 'pending') return;
 
     const checkTime = () => {
       const now = new Date();
@@ -201,7 +199,7 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
         const days = Math.floor(diffMinutes / 1440);
         const hours = Math.floor((diffMinutes % 1440) / 60);
         const mins = Math.floor(diffMinutes % 60);
-
+        
         let msg = "Unlocks in ";
         if (days > 0) msg += `${days}d `;
         if (hours > 0) msg += `${hours}h `;
@@ -215,7 +213,26 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
     return () => clearInterval(interval);
   }, [scheduleTime, interviewStatus]);
 
-  // INVALID / NOT FOUND SCREEN
+  const handleVerify = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!interviewData) return;
+
+    if (
+      authForm.email.trim().toLowerCase() === interviewData.candidate_email.toLowerCase() &&
+      authForm.otp.trim() === interviewData.otp
+    ) {
+      setIsVerified(true);
+      setAuthError('');
+      // Auto-resume if they were already active before losing connection
+      if (interviewData.status === 'active') {
+         startSession(targetId || undefined);
+      }
+    } else {
+      setAuthError('Invalid email or Access PIN. Please try again.');
+    }
+  };
+
+  // 1. INVALID SCREEN
   if (isInvalid) {
     return (
       <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-red-500/20">
@@ -231,7 +248,7 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
     );
   }
 
-  // CANCELLED LOCKOUT SCREEN
+  // 2. CANCELLED SCREEN
   if (interviewStatus === 'cancelled') {
     return (
       <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-red-500/20">
@@ -247,94 +264,133 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
     );
   }
 
-  // COMPLETED LOCKOUT SCREEN
+  // 3. COMPLETED SCREEN
   if (interviewStatus === 'completed') {
     return (
       <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-indigo-500/20">
         <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
           <CheckCircle2 className="w-10 h-10 text-emerald-400" />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
-          Assessment Completed
-        </h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Assessment Completed</h1>
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
-          You have successfully completed this interview session. <br />
-          <br />
-          The recruiter will review your results and get back to you shortly.
-          You may now close this tab.
+          You have successfully completed this interview session. <br/><br/>
+          The recruiter will review your results and get back to you shortly. You may now close this tab.
         </p>
       </div>
     );
   }
 
+  // 4. LOADING STATE
+  if (loadingInfo) {
+    return (
+      <div className="flex flex-col items-center justify-center p-12">
+        <Loader2 className="w-10 h-10 animate-spin text-indigo-500 mb-6" />
+        <span className="text-zinc-400 animate-pulse text-lg">Loading assessment data...</span>
+      </div>
+    );
+  }
+
+  // 5. SECURITY VERIFICATION SCREEN
+  if (!isVerified) {
+    return (
+      <div className="glass-panel rounded-2xl p-10 max-w-md mx-auto w-full animate-fade-in shadow-2xl border border-white/5">
+        <div className="w-16 h-16 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-6 border border-indigo-500/20">
+          <Lock className="w-8 h-8 text-indigo-400" />
+        </div>
+        <h1 className="text-2xl font-bold text-white mb-2 text-center">Security Verification</h1>
+        <p className="text-zinc-400 text-sm text-center mb-8">
+          Please verify your identity using the email address and 6-digit Access PIN provided by your recruiter.
+        </p>
+
+        <form onSubmit={handleVerify} className="space-y-5">
+          <div>
+            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Email Address</label>
+            <input 
+              required 
+              type="email" 
+              value={authForm.email} 
+              onChange={e => setAuthForm({...authForm, email: e.target.value})} 
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" 
+              placeholder="e.g. jane@example.com" 
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">6-Digit Access PIN</label>
+            <input 
+              required 
+              type="text" 
+              maxLength={6}
+              value={authForm.otp} 
+              onChange={e => setAuthForm({...authForm, otp: e.target.value})} 
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors font-mono tracking-widest text-lg text-center" 
+              placeholder="••••••" 
+            />
+          </div>
+          
+          {authError && (
+             <div className="bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg text-sm flex items-center">
+               <AlertTriangle className="w-4 h-4 mr-2 shrink-0" /> {authError}
+             </div>
+          )}
+
+          <button 
+            type="submit" 
+            className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-medium transition-all active:scale-[0.98] shadow-lg shadow-indigo-500/20"
+          >
+            Verify & Continue
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // 6. MAIN WELCOME / START SCREEN
   return (
     <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl">
       <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
         <BrainCircuit className="w-10 h-10 text-indigo-400" />
       </div>
-      <h1 className="text-4xl font-bold text-zinc-100 mb-4 tracking-tight">
-        AI Engineering Interview
-      </h1>
-      <p className="text-zinc-400 text-lg mb-8 leading-relaxed">
-        You have been invited to complete a technical assessment. The AI
-        interviewer is ready.
-        <br />
-        <br />
-        Please ensure you are in a quiet environment with a working microphone.
+      <h1 className="text-4xl font-bold text-zinc-100 mb-3 tracking-tight">Welcome, {interviewData?.candidate_name.split(' ')[0]}</h1>
+      <h2 className="text-xl font-medium text-indigo-400 mb-6 tracking-wide">{interviewData?.position} Assessment</h2>
+      
+      <p className="text-zinc-400 text-lg mb-8 leading-relaxed max-w-lg mx-auto">
+        The AI interviewer is ready to begin. Please ensure you are in a quiet environment with a working microphone.
       </p>
-
-      {loadingInfo || interviewStatus === "active" ? (
-        <div className="flex flex-col items-center justify-center p-4">
-          <Loader2 className="w-8 h-8 animate-spin text-indigo-500 mb-4" />
-          <span className="text-zinc-400 animate-pulse">
-            {interviewStatus === "active" && !error
-              ? "Resuming your session..."
-              : "Loading assessment data..."}
-          </span>
-        </div>
-      ) : (
-        <div className="flex flex-col items-center">
-          {!canStart && (
-            <div className="bg-amber-500/10 border border-amber-500/20 text-amber-400 px-4 py-3 rounded-lg flex items-center space-x-2 mb-6 animate-fade-in">
-              <Clock className="w-5 h-5" />
-              <span className="font-medium text-sm">
-                Your session is scheduled for{" "}
-                {scheduleTime?.toLocaleString([], {
-                  dateStyle: "short",
-                  timeStyle: "short",
-                })}
-                .{timeMessage && ` (${timeMessage})`}
-              </span>
-            </div>
-          )}
-
-          <button
-            onClick={() => startSession(targetId || undefined)}
-            disabled={isAiThinking || !canStart}
-            className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
-          >
-            {isAiThinking ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <Play className="w-5 h-5 fill-current" />
-            )}
-            <span>
-              {isAiThinking
-                ? "Initializing Session..."
-                : !canStart
-                  ? "Waiting for Scheduled Time"
-                  : "Begin Assessment"}
+      
+      <div className="flex flex-col items-center">
+        {!canStart && interviewStatus !== 'active' && (
+          <div className="bg-amber-500/10 border border-amber-500/20 text-amber-400 px-4 py-3 rounded-lg flex items-center space-x-2 mb-6 animate-fade-in">
+            <Clock className="w-5 h-5" />
+            <span className="font-medium text-sm">
+              Scheduled for {scheduleTime?.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. 
+              {timeMessage && ` (${timeMessage})`}
             </span>
-          </button>
-
-          {!canStart && (
-            <p className="text-xs text-zinc-500 mt-4">
-              The "Begin Assessment" button will activate 5 minutes prior to
-              your scheduled time.
-            </p>
+          </div>
+        )}
+        
+        <button
+          onClick={() => startSession(targetId || undefined)}
+          disabled={isAiThinking || (!canStart && interviewStatus !== 'active')}
+          className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
+        >
+          {isAiThinking ? (
+            <Loader2 className="w-5 h-5 animate-spin" />
+          ) : (
+            <Play className="w-5 h-5 fill-current" />
           )}
-        </div>
-      )}
+          <span>
+            {isAiThinking 
+              ? "Initializing Session..." 
+              : (!canStart && interviewStatus !== 'active') 
+                ? "Waiting for Scheduled Time" 
+                : "Begin Assessment"}
+          </span>
+        </button>
+        
+        {!canStart && interviewStatus !== 'active' && (
+          <p className="text-xs text-zinc-500 mt-4">The "Begin Assessment" button will activate 5 minutes prior to your scheduled time.</p>
+        )}
+      </div>
     </div>
   );
 }

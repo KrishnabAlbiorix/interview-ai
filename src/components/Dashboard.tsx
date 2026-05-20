@@ -3,7 +3,7 @@
 // ==========================================
 
 import { useState, useEffect } from "react";
-import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock, AlertCircle, X, XCircle } from "lucide-react";
+import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock, AlertCircle, X, XCircle, Lock } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
 
@@ -56,6 +56,7 @@ export function Dashboard() {
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [generatedOtp, setGeneratedOtp] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -150,6 +151,7 @@ export function Dashboard() {
     setIsCreating(true);
     try {
       const scheduledAt = new Date(`${inviteForm.date}T${inviteForm.time}`).toISOString();
+      const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
       const { data, error } = await supabase.from('interviews').insert({
         created_by: user.id,
@@ -159,7 +161,8 @@ export function Dashboard() {
         interview_type: inviteForm.interview_type,
         difficulty: inviteForm.difficulty,
         scheduled_at: scheduledAt,
-        status: 'pending'
+        status: 'pending',
+        otp: newOtp
       }).select().single();
 
       if (error) throw error;
@@ -167,6 +170,7 @@ export function Dashboard() {
       if (data && data.id) {
         const link = `${window.location.origin}?id=${data.id}`;
         setGeneratedLink(link);
+        setGeneratedOtp(newOtp);
         fetchInterviews();
       }
     } catch (err: any) {
@@ -214,6 +218,7 @@ export function Dashboard() {
     setShowInvitePage(false);
     setShowTimeModal(false);
     setGeneratedLink(null);
+    setGeneratedOtp(null);
     setInviteForm({
       candidate_name: "", 
       candidate_email: "", 
@@ -324,13 +329,21 @@ export function Dashboard() {
                     <Check className="w-8 h-8 text-emerald-400" />
                   </div>
                   <h3 className="text-2xl font-bold text-white mb-2">Interview Scheduled Successfully</h3>
-                  <p className="text-emerald-400/80 mb-8">Share this unique link with the candidate.</p>
+                  <p className="text-emerald-400/80 mb-8">Share this unique link and Access PIN with the candidate.</p>
                   
-                  <div className="flex items-center space-x-3 bg-zinc-950/80 border border-zinc-800 rounded-xl p-3 shadow-inner">
-                    <input readOnly value={generatedLink} className="flex-1 bg-transparent text-zinc-300 text-sm outline-none px-3 font-mono" />
-                    <button onClick={copyToClipboard} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-white font-medium transition-colors flex items-center space-x-2">
-                      {copied ? <><Check className="w-4 h-4 text-emerald-400" /> <span>Copied</span></> : <><Copy className="w-4 h-4" /> <span>Copy</span></>}
-                    </button>
+                  <div className="flex flex-col space-y-4 mb-2">
+                    <div className="flex items-center space-x-3 bg-zinc-950/80 border border-zinc-800 rounded-xl p-3 shadow-inner">
+                      <input readOnly value={generatedLink} className="flex-1 bg-transparent text-zinc-300 text-sm outline-none px-3 font-mono" />
+                      <button onClick={copyToClipboard} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-white font-medium transition-colors flex items-center space-x-2">
+                        {copied ? <><Check className="w-4 h-4 text-emerald-400" /> <span>Copied</span></> : <><Copy className="w-4 h-4" /> <span>Copy Link</span></>}
+                      </button>
+                    </div>
+                    
+                    <div className="flex items-center justify-center space-x-3 bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 shadow-inner">
+                      <Lock className="w-5 h-5 text-amber-400" />
+                      <span className="text-amber-400/80 font-medium">Access PIN:</span>
+                      <span className="text-2xl font-black text-amber-400 font-mono tracking-widest ml-2">{generatedOtp}</span>
+                    </div>
                   </div>
                 </div>
       
@@ -423,6 +436,9 @@ export function Dashboard() {
                  </span>
                  <span className="px-2 py-1 bg-zinc-800 text-zinc-300 text-xs rounded-md border border-white/10">{interview.interview_type}</span>
                  <span className="px-2 py-1 bg-zinc-800 text-zinc-300 text-xs rounded-md border border-white/10">{interview.difficulty}</span>
+                 {interview.status === 'pending' && interview.otp && (
+                    <span className="px-2 py-1 bg-amber-500/10 text-amber-400 text-xs rounded-md border border-amber-500/20 font-mono flex items-center"><Lock className="w-3 h-3 mr-1" /> PIN: {interview.otp}</span>
+                 )}
               </div>
 
               {interview.status === 'pending' && (
