@@ -1,5 +1,9 @@
+// ==========================================
+// File: ./src/components/Dashboard.tsx
+// ==========================================
+
 import { useState, useEffect } from "react";
-import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock } from "lucide-react";
+import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock, AlertCircle, X } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
 
@@ -9,15 +13,39 @@ export function Dashboard() {
   const [details, setDetails] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Modal State
-  const [showInviteModal, setShowInviteModal] = useState(false);
+  // View & Modal State
+  const [showInvitePage, setShowInvitePage] = useState(false);
+  const [showTimeModal, setShowTimeModal] = useState(false);
   
-  // Date calculation for min/max
+  // Date calculation for min/max limits
   const today = new Date();
   const minDate = today.toISOString().split('T')[0];
   const maxDateObj = new Date(today);
   maxDateObj.setDate(maxDateObj.getDate() + 7);
   const maxDate = maxDateObj.toISOString().split('T')[0];
+
+  // Generate array of next 7 days for the custom picker
+  const getNext7Days = () => {
+    const days = [];
+    for(let i=0; i<7; i++) {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      days.push(d);
+    }
+    return days;
+  };
+
+  // Helper function to calculate the minimum time (Current time + 1 hour if today)
+  const getMinTime = (selectedDate: string) => {
+    if (selectedDate === minDate) {
+      const now = new Date();
+      now.setHours(now.getHours() + 1); // Add 1 hour buffer
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+    return "00:00"; // No restriction for future days
+  };
 
   const [inviteForm, setInviteForm] = useState({ 
     candidate_name: "", 
@@ -26,12 +54,13 @@ export function Dashboard() {
     interview_type: "Technical", 
     difficulty: "Medium",
     date: minDate,
-    time: "09:00"
+    time: getMinTime(minDate)
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [timeError, setTimeError] = useState("");
   const { user } = useAuthStore();
 
   const fetchInterviews = async () => {
@@ -57,6 +86,7 @@ export function Dashboard() {
   const loadDetails = async (id: string) => {
     setLoading(true);
     setSelectedId(id);
+    setShowInvitePage(false);
     try {
       const { data: interviewData } = await supabase.from('interviews').select('*').eq('id', id).single();
       const { data: messagesData } = await supabase.from('interview_messages').select('*').eq('interview_id', id).order('timestamp', { ascending: true });
@@ -80,12 +110,45 @@ export function Dashboard() {
     setDetails(null);
   };
 
+  const handleDateChange = (newDate: string) => {
+    const minRequiredTime = getMinTime(newDate);
+    
+    // Auto-adjust time if the newly selected date makes the current time invalid
+    let newTime = inviteForm.time;
+    if (newDate === minDate && inviteForm.time < minRequiredTime) {
+      newTime = minRequiredTime;
+      setTimeError(`Time automatically adjusted. Must be at least 1 hour from now.`);
+    } else {
+      setTimeError("");
+    }
+
+    setInviteForm({ ...inviteForm, date: newDate, time: newTime });
+  };
+
+  const handleTimeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const newTime = e.target.value;
+    const minRequiredTime = getMinTime(inviteForm.date);
+    
+    if (inviteForm.date === minDate && newTime < minRequiredTime) {
+      setTimeError(`For today, time must be after ${minRequiredTime}`);
+    } else {
+      setTimeError("");
+    }
+    setInviteForm({ ...inviteForm, time: newTime });
+  };
+
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return alert("You must be logged in");
+    
+    // Final validation check before submission
+    if (inviteForm.date === minDate && inviteForm.time < getMinTime(minDate)) {
+      setTimeError(`Please select a valid time (after ${getMinTime(minDate)})`);
+      return;
+    }
+
     setIsCreating(true);
     try {
-      // Combine date and time into ISO string
       const scheduledAt = new Date(`${inviteForm.date}T${inviteForm.time}`).toISOString();
 
       const { data, error } = await supabase.from('interviews').insert({
@@ -120,11 +183,195 @@ export function Dashboard() {
     }
   };
 
+  const resetInvitePage = () => {
+    setShowInvitePage(false);
+    setShowTimeModal(false);
+    setGeneratedLink(null);
+    setInviteForm({
+      candidate_name: "", 
+      candidate_email: "", 
+      position: "", 
+      interview_type: "Technical", 
+      difficulty: "Medium", 
+      date: minDate, 
+      time: getMinTime(minDate)
+    });
+    setTimeError("");
+  };
+
   if (loading && !interviews.length && !selectedId) {
     return <div className="text-zinc-400 p-8 text-center animate-pulse">Loading dashboard data...</div>;
   }
 
-  // --- DETAIL VIEW ---
+  // --- 1. DEDICATED INVITE PAGE VIEW ---
+  if (showInvitePage) {
+    return (
+      <div className="max-w-4xl mx-auto animate-fade-in w-full pb-12 relative">
+        <button onClick={resetInvitePage} className="flex items-center space-x-2 text-zinc-400 hover:text-white mb-6 transition-colors">
+          <ArrowLeft className="w-4 h-4" /> <span>Back to Leaderboard</span>
+        </button>
+
+        <div className="glass-panel p-10 rounded-2xl border border-white/10 shadow-2xl relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none"></div>
+          
+          <div className="relative z-10">
+            <h2 className="text-3xl font-bold text-white mb-2 flex items-center">
+              <LinkIcon className="w-7 h-7 mr-3 text-indigo-400"/> 
+              Schedule New Interview
+            </h2>
+            <p className="text-zinc-400 mb-10">Configure the assessment parameters and generate a secure invitation link for your candidate.</p>
+            
+            {!generatedLink ? (
+              <form onSubmit={handleCreateInvite} className="space-y-8">
+                
+                {/* Candidate Info Section */}
+                <div className="space-y-5">
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">Candidate Details</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Candidate Name</label>
+                      <input required type="text" value={inviteForm.candidate_name} onChange={e => setInviteForm({...inviteForm, candidate_name: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Jane Doe" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Candidate Email</label>
+                      <input required type="email" value={inviteForm.candidate_email} onChange={e => setInviteForm({...inviteForm, candidate_email: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="jane@example.com" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Role Info Section */}
+                <div className="space-y-5">
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">Role & Assessment Configuration</h3>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Target Job Title</label>
+                    <input required type="text" value={inviteForm.position} onChange={e => setInviteForm({...inviteForm, position: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Senior Frontend Engineer" />
+                  </div>
+                  
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Interview Type</label>
+                      <select value={inviteForm.interview_type} onChange={e => setInviteForm({...inviteForm, interview_type: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer">
+                        <option value="Technical">Technical</option>
+                        <option value="Behavioral">Behavioral</option>
+                        <option value="HR Screen">HR Screen</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Difficulty Level</label>
+                      <select value={inviteForm.difficulty} onChange={e => setInviteForm({...inviteForm, difficulty: e.target.value})} className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer">
+                        <option value="Junior">Junior</option>
+                        <option value="Medium">Medium</option>
+                        <option value="Senior">Senior</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Schedule Section via Modal Trigger */}
+                <div className="space-y-5">
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">Schedule Time</h3>
+                  <div className="flex items-center justify-between bg-zinc-950/50 border border-zinc-800 rounded-xl px-5 py-4">
+                    <div className="flex items-center space-x-3 text-zinc-300">
+                      <Clock className="w-5 h-5 text-indigo-400" />
+                      <span className="font-medium">
+                        {new Date(`${inviteForm.date}T${inviteForm.time}`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                      </span>
+                    </div>
+                    <button type="button" onClick={() => setShowTimeModal(true)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-sm font-medium rounded-lg transition-colors border border-white/5">
+                      Change Time
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex justify-end space-x-4 pt-6 border-t border-white/5">
+                  <button type="button" onClick={resetInvitePage} className="px-6 py-3 text-zinc-400 hover:text-white transition-colors font-medium">Cancel</button>
+                  <button type="submit" disabled={isCreating || !!timeError} className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-medium transition-all shadow-[0_0_20px_rgba(79,70,229,0.3)] disabled:opacity-50 flex items-center">
+                    {isCreating ? "Generating Secure Link..." : "Generate Invite Link"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-8 animate-fade-in py-12">
+                <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-8 text-center max-w-2xl mx-auto">
+                  <div className="w-16 h-16 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-6">
+                    <Check className="w-8 h-8 text-emerald-400" />
+                  </div>
+                  <h3 className="text-2xl font-bold text-white mb-2">Interview Scheduled Successfully</h3>
+                  <p className="text-emerald-400/80 mb-8">Share this unique link with the candidate.</p>
+                  
+                  <div className="flex items-center space-x-3 bg-zinc-950/80 border border-zinc-800 rounded-xl p-3 shadow-inner">
+                    <input readOnly value={generatedLink} className="flex-1 bg-transparent text-zinc-300 text-sm outline-none px-3 font-mono" />
+                    <button onClick={copyToClipboard} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-white font-medium transition-colors flex items-center space-x-2">
+                      {copied ? <><Check className="w-4 h-4 text-emerald-400" /> <span>Copied</span></> : <><Copy className="w-4 h-4" /> <span>Copy</span></>}
+                    </button>
+                  </div>
+                </div>
+      
+                <div className="flex justify-center">
+                  <button onClick={resetInvitePage} className="px-6 py-3 bg-zinc-800 hover:bg-zinc-700 text-white font-medium rounded-xl transition-colors">Return to Dashboard</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* TIME PICKER MODAL */}
+        {showTimeModal && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
+            <div className="bg-zinc-950 border border-white/10 rounded-2xl w-full max-w-sm shadow-2xl animate-in zoom-in-95 relative overflow-hidden">
+              <div className="flex justify-between items-center p-5 border-b border-white/5">
+                <h3 className="font-bold text-white flex items-center"><Calendar className="w-4 h-4 mr-2 text-indigo-400"/> Pick Date & Time</h3>
+                <button type="button" onClick={() => setShowTimeModal(false)} className="text-zinc-500 hover:text-white"><X className="w-4 h-4"/></button>
+              </div>
+              
+              <div className="p-5 space-y-6">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-3">Select Date</label>
+                  <div className="flex space-x-2 overflow-x-auto custom-scrollbar pb-2">
+                    {getNext7Days().map(d => {
+                      const dateStr = d.toISOString().split('T')[0];
+                      const isSelected = inviteForm.date === dateStr;
+                      const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
+                      const dayNum = d.getDate();
+                      return (
+                        <button
+                          key={dateStr}
+                          type="button"
+                          onClick={() => handleDateChange(dateStr)}
+                          className={`flex flex-col items-center justify-center p-3 rounded-xl min-w-[72px] transition-all border ${isSelected ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg shadow-indigo-500/20' : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-indigo-500/50 hover:bg-zinc-800'}`}
+                        >
+                          <span className="text-[10px] uppercase font-bold tracking-wider mb-1 opacity-80">{dayName}</span>
+                          <span className="text-xl font-black">{dayNum}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2 flex justify-between">
+                    <span>Time</span>
+                    {inviteForm.date === minDate && <span className="text-zinc-500 lowercase">(min 1 hr buffer)</span>}
+                  </label>
+                  <input type="time" min={inviteForm.date === minDate ? getMinTime(minDate) : undefined} value={inviteForm.time} onChange={handleTimeChange} className={`w-full bg-zinc-900 border rounded-lg px-3 py-2.5 text-zinc-200 outline-none transition-colors ${timeError ? 'border-amber-500/50 focus:border-amber-500' : 'border-zinc-800 focus:border-indigo-500'}`} />
+                  {timeError && (
+                    <p className="text-amber-400 text-[11px] mt-1.5 flex items-start"><AlertCircle className="w-3 h-3 mr-1 shrink-0 mt-0.5"/> {timeError}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-5 border-t border-white/5 bg-white/5 flex justify-end">
+                <button type="button" onClick={() => setShowTimeModal(false)} disabled={!!timeError} className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg disabled:opacity-50 transition-colors">
+                  Confirm Schedule
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- 2. DETAIL VIEW ---
   if (selectedId && details) {
     const { interview, transcripts, evalData, codeSubmissions } = details;
     return (
@@ -251,23 +498,24 @@ export function Dashboard() {
     );
   }
 
-  // --- LIST VIEW ---
+  // --- 3. DEFAULT LIST VIEW ---
   return (
-    <div className="max-w-5xl mx-auto w-full animate-fade-in pb-12 relative">
+    <div className="max-w-6xl mx-auto w-full animate-fade-in pb-12 relative">
       <div className="mb-8 flex justify-between items-end">
         <div>
           <h1 className="text-3xl font-bold text-white mb-2 flex items-center"><Users className="w-8 h-8 mr-3 text-indigo-400"/> Candidate Leaderboard</h1>
-          <p className="text-zinc-400">Review completed interviews or invite new candidates.</p>
+          <p className="text-zinc-400">Review completed interviews or schedule new sessions.</p>
         </div>
         <button 
            onClick={() => { 
-            setShowInviteModal(true); 
+            setShowInvitePage(true); 
             setGeneratedLink(null); 
-            setInviteForm({...inviteForm, candidate_name: "", candidate_email: "", position: "", interview_type: "Technical", difficulty: "Medium", date: minDate, time: "09:00"}); 
+            setInviteForm({...inviteForm, candidate_name: "", candidate_email: "", position: "", interview_type: "Technical", difficulty: "Medium", date: minDate, time: getMinTime(minDate)}); 
+            setTimeError("");
           }}
-          className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] flex items-center space-x-2"
+           className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] flex items-center space-x-2"
         >
-           <Plus className="w-4 h-4" /> <span>Invite Candidate</span>
+           <Plus className="w-5 h-5" /> <span>Schedule Interview</span>
         </button>
       </div>
 
@@ -275,22 +523,22 @@ export function Dashboard() {
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-white/5 bg-white/5">
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Candidate</th>
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Status</th>
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Type</th>
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Scheduled</th>
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider text-right">Action</th>
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Candidate</th>
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Status</th>
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Type</th>
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Scheduled</th>
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider text-right">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/5">
             {interviews.map((int) => (
               <tr key={int.id} className="hover:bg-white/5 transition-colors group">
-                <td className="p-4">
+                <td className="p-5">
                   <div className="font-medium text-zinc-200">{int.candidate_name || "Anonymous"}</div>
                   <div className="text-xs text-zinc-500 flex items-center mt-1"><Briefcase className="w-3 h-3 mr-1"/>{int.position}</div>
                 </td>
-                <td className="p-4">
-                  <span className={`px-2 py-1 text-xs rounded-full font-medium ${
+                <td className="p-5">
+                  <span className={`px-3 py-1.5 text-xs rounded-full font-medium ${
                     int.status === 'completed' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 
                     int.status === 'active' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' :
                     'bg-amber-500/10 text-amber-400 border border-amber-500/20'
@@ -298,108 +546,27 @@ export function Dashboard() {
                     {int.status}
                   </span>
                 </td>
-                <td className="p-4">
+                <td className="p-5">
                   <div className="text-sm text-zinc-300">{int.interview_type}</div>
                   <div className="text-xs text-zinc-500">{int.difficulty}</div>
                 </td>
-                <td className="p-4 text-sm text-zinc-400 flex items-center">
+                <td className="p-5 text-sm text-zinc-400 flex items-center">
                   <Clock className="w-4 h-4 mr-2 opacity-50"/> 
-                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'N/A'}
+                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'N/A'}
                 </td>
-                <td className="p-4 text-right">
-                  <button onClick={() => loadDetails(int.id)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
+                <td className="p-5 text-right">
+                  <button onClick={() => loadDetails(int.id)} className="px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
                     Review <ChevronRight className="w-4 h-4 ml-1" />
                   </button>
                 </td>
               </tr>
             ))}
             {interviews.length === 0 && (
-              <tr><td colSpan={5} className="p-8 text-center text-zinc-500">No interviews found. Create an invite to begin!</td></tr>
+              <tr><td colSpan={5} className="p-10 text-center text-zinc-500">No interviews found. Schedule a session to begin!</td></tr>
             )}
           </tbody>
         </table>
       </div>
-
-      {/* Invite Modal Overlay */}
-      {showInviteModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-zinc-900 border border-white/10 rounded-2xl p-6 w-full max-w-md shadow-2xl animate-fade-in relative">
-            <h2 className="text-xl font-bold text-white mb-4 flex items-center"><LinkIcon className="w-5 h-5 mr-2 text-indigo-400"/> Generate Invite Link</h2>
-            
-            {!generatedLink ? (
-              <form onSubmit={handleCreateInvite} className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Name</label>
-                    <input required type="text" value={inviteForm.candidate_name} onChange={e => setInviteForm({...inviteForm, candidate_name: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Jane Doe" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Email</label>
-                    <input required type="email" value={inviteForm.candidate_email} onChange={e => setInviteForm({...inviteForm, candidate_email: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="jane@example.com" />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Job Title</label>
-                  <input required type="text" value={inviteForm.position} onChange={e => setInviteForm({...inviteForm, position: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Senior Frontend Engineer" />
-                </div>
-                
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Date (Next 7 Days)</label>
-                    <input required type="date" min={minDate} max={maxDate} value={inviteForm.date} onChange={e => setInviteForm({...inviteForm, date: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Time</label>
-                    <input required type="time" value={inviteForm.time} onChange={e => setInviteForm({...inviteForm, time: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Type</label>
-                    <select value={inviteForm.interview_type} onChange={e => setInviteForm({...inviteForm, interview_type: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer">
-                      <option value="Technical">Technical</option>
-                      <option value="Behavioral">Behavioral</option>
-                      <option value="HR Screen">HR Screen</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Difficulty</label>
-                    <select value={inviteForm.difficulty} onChange={e => setInviteForm({...inviteForm, difficulty: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer">
-                      <option value="Junior">Junior</option>
-                      <option value="Medium">Medium</option>
-                      <option value="Senior">Senior</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex justify-end space-x-3 mt-6">
-                  <button type="button" onClick={() => setShowInviteModal(false)} className="px-4 py-2 text-zinc-400 hover:text-white transition-colors">Cancel</button>
-                  <button type="submit" disabled={isCreating} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50 flex items-center">
-                    {isCreating ? "Generating..." : "Generate Link"}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="space-y-6">
-                <div className="bg-zinc-950 border border-emerald-500/30 rounded-xl p-4 text-center">
-                  <p className="text-emerald-400 font-medium mb-3">Interview Created Successfully!</p>
-                  <div className="flex items-center space-x-2 bg-zinc-900 border border-zinc-800 rounded-lg p-2">
-                    <input readOnly value={generatedLink} className="flex-1 bg-transparent text-zinc-300 text-sm outline-none px-2" />
-                    <button onClick={copyToClipboard} className="p-2 bg-zinc-800 hover:bg-zinc-700 rounded-md text-zinc-300 transition-colors">
-                      {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <button onClick={() => setShowInviteModal(false)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white rounded-lg transition-colors">Close</button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
