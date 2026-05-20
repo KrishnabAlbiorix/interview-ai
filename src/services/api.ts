@@ -1,7 +1,3 @@
-// ==========================================
-// File: react/src/services/api.ts
-// ==========================================
-
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
 
 export interface TranscriptMsg {
@@ -11,18 +7,19 @@ export interface TranscriptMsg {
 }
 
 export const api = {
-  // Starts the interview and gets the initial AI greeting
-  async startInterview(interviewId?: string): Promise<{ interviewId: string; greeting: string }> {
+  // Starts the interview OR resumes it if it's already active
+  async startInterview(interviewId?: string): Promise<any> {
     const res = await fetch(`${BACKEND_URL}/api/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ interviewId: interviewId || null }),
     });
-    if (!res.ok) throw new Error("Failed to start interview");
-    return res.json();
+    
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to start interview");
+    return data;
   },
 
-  // Sends candidate speech text and audio to the backend and gets the AI's response
   async sendChat(
     interviewId: string,
     transcript: string,
@@ -37,7 +34,6 @@ export const api = {
     return res.json();
   },
 
-  // Ends the interview and retrieves the full conversation history
   async endInterview(
     interviewId: string,
   ): Promise<{ success: boolean; history: TranscriptMsg[] }> {

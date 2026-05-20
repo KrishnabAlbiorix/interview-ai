@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2 } from "lucide-react";
+import { Users, Calendar, ArrowLeft, MessageSquare, Briefcase, ChevronRight, Plus, Link as LinkIcon, Copy, Check, Code2, Clock } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
 
@@ -8,16 +8,30 @@ export function Dashboard() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [details, setDetails] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
-  
+
   // Modal State
   const [showInviteModal, setShowInviteModal] = useState(false);
+  
+  // Date calculation for min/max
+  const today = new Date();
+  const minDate = today.toISOString().split('T')[0];
+  const maxDateObj = new Date(today);
+  maxDateObj.setDate(maxDateObj.getDate() + 7);
+  const maxDate = maxDateObj.toISOString().split('T')[0];
+
   const [inviteForm, setInviteForm] = useState({ 
-    candidate_name: "", candidate_email: "", position: "", interview_type: "Technical", difficulty: "Medium"
+    candidate_name: "", 
+    candidate_email: "", 
+    position: "", 
+    interview_type: "Technical", 
+    difficulty: "Medium",
+    date: minDate,
+    time: "09:00"
   });
+
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
-
   const { user } = useAuthStore();
 
   const fetchInterviews = async () => {
@@ -26,7 +40,6 @@ export function Dashboard() {
         .from('interviews')
         .select('*, interview_evaluations(overall_score)')
         .order('created_at', { ascending: false });
-
       if (error) throw error;
       setInterviews(data || []);
     } catch (err) {
@@ -49,7 +62,7 @@ export function Dashboard() {
       const { data: messagesData } = await supabase.from('interview_messages').select('*').eq('interview_id', id).order('timestamp', { ascending: true });
       const { data: evalData } = await supabase.from('interview_evaluations').select('*').eq('interview_id', id).single();
       const { data: codeData } = await supabase.from('coding_submissions').select('*').eq('interview_id', id).order('created_at', { ascending: false });
-
+      
       setDetails({ 
         interview: interviewData, 
         transcripts: messagesData || [], 
@@ -70,9 +83,11 @@ export function Dashboard() {
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return alert("You must be logged in");
-    
     setIsCreating(true);
     try {
+      // Combine date and time into ISO string
+      const scheduledAt = new Date(`${inviteForm.date}T${inviteForm.time}`).toISOString();
+
       const { data, error } = await supabase.from('interviews').insert({
         created_by: user.id,
         candidate_name: inviteForm.candidate_name,
@@ -80,6 +95,7 @@ export function Dashboard() {
         position: inviteForm.position || "Software Engineer",
         interview_type: inviteForm.interview_type,
         difficulty: inviteForm.difficulty,
+        scheduled_at: scheduledAt,
         status: 'pending'
       }).select().single();
 
@@ -111,7 +127,6 @@ export function Dashboard() {
   // --- DETAIL VIEW ---
   if (selectedId && details) {
     const { interview, transcripts, evalData, codeSubmissions } = details;
-
     return (
       <div className="max-w-6xl mx-auto animate-fade-in w-full pb-12">
         <button onClick={closeDetails} className="flex items-center space-x-2 text-zinc-400 hover:text-white mb-6 transition-colors">
@@ -119,7 +134,6 @@ export function Dashboard() {
         </button>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Left Column: Stats & Eval */}
           <div className="lg:col-span-1 space-y-6">
             <div className="glass-panel p-6 rounded-2xl border border-white/10">
               <h2 className="text-2xl font-bold text-white mb-1">{interview.candidate_name || "Anonymous Candidate"}</h2>
@@ -135,7 +149,6 @@ export function Dashboard() {
                     <div className="text-4xl font-black text-white mb-1">{evalData.overall_score}<span className="text-lg text-zinc-500">/10</span></div>
                     <div className="text-xs text-zinc-400 uppercase tracking-widest">Overall Score</div>
                   </div>
-                  
                   <div>
                     <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider mb-3">Skill Breakdown</h3>
                     <div className="space-y-3">
@@ -153,7 +166,6 @@ export function Dashboard() {
                       </div>
                     </div>
                   </div>
-
                   <div>
                     <h3 className="text-sm font-bold text-emerald-500/80 uppercase tracking-wider mb-2 mt-4">Top Strengths</h3>
                     <ul className="space-y-2">
@@ -162,7 +174,6 @@ export function Dashboard() {
                       ))}
                     </ul>
                   </div>
-                  
                   <div>
                     <h3 className="text-sm font-bold text-red-400/80 uppercase tracking-wider mb-2">Areas to Improve</h3>
                     <ul className="space-y-2">
@@ -176,7 +187,6 @@ export function Dashboard() {
                 <div className="text-zinc-500 italic text-sm p-4 bg-zinc-900/50 rounded-xl border border-white/5">No evaluation generated yet.</div>
               )}
 
-              {/* Code Submissions UI Block */}
               {codeSubmissions && codeSubmissions.length > 0 && (
                 <div className="mt-8 border-t border-white/10 pt-6">
                   <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-wider mb-4 flex items-center">
@@ -203,11 +213,9 @@ export function Dashboard() {
                   </div>
                 </div>
               )}
-
             </div>
           </div>
 
-          {/* Right Column: Transcript */}
           <div className="lg:col-span-2 glass-panel p-6 rounded-2xl border border-white/10 h-[800px] flex flex-col">
             <div className="flex items-center space-x-2 mb-6 border-b border-white/5 pb-4">
               <MessageSquare className="w-5 h-5 text-zinc-400" />
@@ -252,14 +260,14 @@ export function Dashboard() {
           <p className="text-zinc-400">Review completed interviews or invite new candidates.</p>
         </div>
         <button 
-          onClick={() => { 
+           onClick={() => { 
             setShowInviteModal(true); 
             setGeneratedLink(null); 
-            setInviteForm({candidate_name: "", candidate_email: "", position: "", interview_type: "Technical", difficulty: "Medium"}); 
+            setInviteForm({...inviteForm, candidate_name: "", candidate_email: "", position: "", interview_type: "Technical", difficulty: "Medium", date: minDate, time: "09:00"}); 
           }}
           className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all shadow-[0_0_15px_rgba(79,70,229,0.3)] flex items-center space-x-2"
         >
-          <Plus className="w-4 h-4" /> <span>Invite Candidate</span>
+           <Plus className="w-4 h-4" /> <span>Invite Candidate</span>
         </button>
       </div>
 
@@ -270,7 +278,7 @@ export function Dashboard() {
               <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Candidate</th>
               <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Status</th>
               <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Type</th>
-              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Date</th>
+              <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider">Scheduled</th>
               <th className="p-4 text-sm font-semibold text-zinc-400 uppercase tracking-wider text-right">Action</th>
             </tr>
           </thead>
@@ -294,7 +302,10 @@ export function Dashboard() {
                   <div className="text-sm text-zinc-300">{int.interview_type}</div>
                   <div className="text-xs text-zinc-500">{int.difficulty}</div>
                 </td>
-                <td className="p-4 text-sm text-zinc-400 flex items-center"><Calendar className="w-4 h-4 mr-2 opacity-50"/> {new Date(int.created_at).toLocaleDateString()}</td>
+                <td className="p-4 text-sm text-zinc-400 flex items-center">
+                  <Clock className="w-4 h-4 mr-2 opacity-50"/> 
+                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'N/A'}
+                </td>
                 <td className="p-4 text-right">
                   <button onClick={() => loadDetails(int.id)} className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center">
                     Review <ChevronRight className="w-4 h-4 ml-1" />
@@ -317,15 +328,33 @@ export function Dashboard() {
             
             {!generatedLink ? (
               <form onSubmit={handleCreateInvite} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Name</label>
-                  <input required type="text" value={inviteForm.candidate_name} onChange={e => setInviteForm({...inviteForm, candidate_name: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Jane Doe" />
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Name</label>
+                    <input required type="text" value={inviteForm.candidate_name} onChange={e => setInviteForm({...inviteForm, candidate_name: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Jane Doe" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Candidate Email</label>
+                    <input required type="email" value={inviteForm.candidate_email} onChange={e => setInviteForm({...inviteForm, candidate_email: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="jane@example.com" />
+                  </div>
                 </div>
+
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Job Title</label>
                   <input required type="text" value={inviteForm.position} onChange={e => setInviteForm({...inviteForm, position: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" placeholder="e.g. Senior Frontend Engineer" />
                 </div>
                 
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Date (Next 7 Days)</label>
+                    <input required type="date" min={minDate} max={maxDate} value={inviteForm.date} onChange={e => setInviteForm({...inviteForm, date: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Time</label>
+                    <input required type="time" value={inviteForm.time} onChange={e => setInviteForm({...inviteForm, time: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" />
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-1">Type</label>

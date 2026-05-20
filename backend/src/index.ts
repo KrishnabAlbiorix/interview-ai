@@ -9,18 +9,24 @@ const SYSTEM_PROMPT = `You are an expert technical interviewer orchestrating a s
 You are running a state machine. You must advance through these STRICT STAGES in order based on the conversation flow:
 1. "greeting": Greet the candidate, state the position, and ask them to introduce themselves.
 2. "experience": Ask 1-2 probing questions about their past experience based on their introduction.
-3. "technical": Ask deep technical questions relevant to the role. ALWAYS ask an intelligent follow-up based on their specific answer to test depth.
+3. "technical": Ask deep technical questions relevant to the role.
+ALWAYS ask an intelligent follow-up based on their specific answer to test depth.
 4. "coding": Present a clear, logic/algorithmic coding problem. Instruct them to write, run, and submit it in the code editor.
-5. "code_review": Once submitted, analyze their code, efficiency (Big O), and execution output. Ask a follow-up about edge cases or scale.
-6. "wrap_up": Answer any final questions they have. Then, explicitly tell them "This concludes our interview, please click the 'End Interview' button to finish." DO NOT ask any further questions in this stage.
+5. "code_review": Once submitted, analyze their code, efficiency (Big O), and execution output.
+Ask a follow-up about edge cases or scale.
+6. "wrap_up": Answer any final questions they have.
+Then, explicitly tell them "This concludes our interview, please click the 'End Interview' button to finish."
+DO NOT ask any further questions in this stage.
 
 CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
 - Keep responses conversational, concise, and professional.
 - DO NOT use markdown formatting, bolding, or lists.
-- NEVER read raw code syntax out loud. Speak about code conceptually.
+- NEVER read raw code syntax out loud.
+Speak about code conceptually.
 
 OUTPUT FORMAT:
-You MUST respond strictly in valid JSON matching this exact structure. Do NOT wrap in markdown blocks, just return raw JSON:
+You MUST respond strictly in valid JSON matching this exact structure.
+Do NOT wrap in markdown blocks, just return raw JSON:
 {
   "cleaned_candidate_transcript": "The corrected text of the candidate's raw input. Fix tech typos. Preserve meaning. Leave blank if initializing.",
   "spoken_response": "The exact plain-English words you will say to the candidate next.",
@@ -66,6 +72,7 @@ export default {
 
 				const aaiUrl = `wss://streaming.assemblyai.com/v3/ws?token=${token}&speech_model=universal-streaming-english&sample_rate=16000&format_turns=true&end_utterance_silence_threshold=500`;
 				const aaiWs = new WebSocket(aaiUrl) as any;
+
 				let messageBuffer: any[] = [];
 				let isAaiReady = false;
 				
@@ -96,7 +103,7 @@ export default {
 						if (data.type === "Turn") {
 							if (silenceTimer) clearTimeout(silenceTimer);
 							if (data.transcript && data.turn_order !== undefined) turnsMap.set(data.turn_order, data.transcript);
-							
+
 							silenceTimer = setTimeout(() => {
 								const finalAnswer = Array.from(turnsMap.entries())
 									.sort((a, b) => a[0] - b[0])
@@ -115,11 +122,12 @@ export default {
 
 				serverWs.addEventListener('close', cleanup);
 				aaiWs.addEventListener('close', cleanup);
+
 				return new Response(null, { status: 101, webSocket: clientWs });
 			}
 
 			// ==========================================
-			// ROUTE: START INTERVIEW
+			// ROUTE: START INTERVIEW (UPDATED WITH STRICT SECURITY)
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
 				const body = await request.json().catch(() => ({})) as any;
@@ -134,15 +142,44 @@ export default {
 				
 				if (!intData || intData.length === 0) throw new Error("Interview not found");
 				const info = intData[0];
-				
+
+				// STRICT CHECK 1: Already Completed
+				if (info.status === 'completed') {
+					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
+				}
+
+				// STRICT CHECK 2: Schedule Lockout Enforcement
+				if (info.status === 'pending' && info.scheduled_at) {
+					const scheduledTime = new Date(info.scheduled_at).getTime();
+					const now = new Date().getTime();
+					if (scheduledTime - now > 5 * 60 * 1000) { // Block if more than 5 mins away
+						return new Response(JSON.stringify({ error: "Interview window is not yet open." }), { status: 403, headers: corsHeaders });
+					}
+				}
+
+				// STRICT CHECK 3: Resume Active Session
+				if (info.status === 'active') {
+					const history = await getMessages(env, interviewId);
+					const formattedHistory = history
+						.filter((msg: any) => msg.speaker !== 'system')
+						.map((msg: any) => ({
+							role: msg.speaker,
+							content: msg.cleaned_transcript
+						}));
+					
+					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory }), {
+						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+					});
+				}
+
+				// Otherwise, Initialize Pending Session
 				const candidateContext = `Candidate Name: ${info.candidate_name}. Position: ${info.position}. Interview Type: ${info.interview_type}. Difficulty: ${info.difficulty}.
-				DIRECTIVE: Initialize the state. Set interviewStage to 'greeting'. Generate a welcoming spoken_response.`;
+				DIRECTIVE: Initialize the state.
+				Set interviewStage to 'greeting'. Generate a welcoming spoken_response.`;
 
 				const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nCONTEXT:\n${candidateContext}`;
-
 				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
 				
-				// Robust JSON parsing
 				let cleanJson = aiResponseJson.trim();
 				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
@@ -162,7 +199,7 @@ export default {
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
 				await insertMessage(env, interviewId, 'ai', greeting);
 
-				return new Response(JSON.stringify({ interviewId, greeting }), {
+				return new Response(JSON.stringify({ interviewId, status: 'started', greeting }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
 			}
@@ -199,6 +236,7 @@ export default {
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
+				
 				const currentState = intData[0]?.engine_state || {};
 				const position = intData[0]?.position || "Software Engineer";
 
@@ -206,9 +244,8 @@ export default {
 					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
 					content: msg.cleaned_transcript,
 				}));
-
+				
 				messages.push({ role: 'user', content: transcript });
-
 				messages.push({
 					role: 'system',
 					content: `CURRENT INTERVIEW STATE: ${JSON.stringify(currentState)}
@@ -227,7 +264,6 @@ export default {
 				let cleanedCandidate = transcript;
 
 				try {
-					// Robust JSON parsing to strip markdown blocks
 					let cleanJson = aiResponseJson.trim();
 					if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 					else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
@@ -240,18 +276,16 @@ export default {
 					cleanedCandidate = parsed.cleaned_candidate_transcript || transcript;
 
 					await insertMessage(env, interviewId, 'candidate', cleanedCandidate, audioUrl, transcript);
-
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ engine_state: newState }),
 					});
-
 					await insertMessage(env, interviewId, 'ai', aiSpoken);
 
 				} catch (err) {
 					console.error("Failed to parse AI JSON orchestration", err);
-					console.log("RAW AI RESPONSE:", aiResponseJson); // Helpful for debugging
+					console.log("RAW AI RESPONSE:", aiResponseJson);
 					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
 					await insertMessage(env, interviewId, 'ai', aiSpoken);
 				}
@@ -268,13 +302,11 @@ export default {
 			if (request.method === 'POST' && codeMatch) {
 				const interviewId = codeMatch[1];
 				const { language, code, output } = await request.json() as any;
-
 				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
 					method: 'POST',
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({ interview_id: interviewId, language, code, output }),
 				});
-
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
 			}
 
@@ -285,7 +317,6 @@ export default {
 			if (request.method === 'POST' && endMatch) {
 				const interviewId = endMatch[1];
 				const history = await getMessages(env, interviewId);
-
 				const evalMessages = history.map((msg: any) => ({
 					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
 					content: msg.cleaned_transcript,
@@ -309,7 +340,6 @@ export default {
 
 				const aiResponseJson = await callOpenAI(env, evalMessages, true);
 				
-				// Robust JSON parsing for evaluation
 				let cleanJson = aiResponseJson.trim();
 				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
@@ -354,6 +384,7 @@ export default {
 			}
 
 			return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
+
 		} catch (error: any) {
 			return new Response(JSON.stringify({ error: error.message }), {
 				status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -365,7 +396,6 @@ export default {
 // ==========================================
 // HELPER FUNCTIONS
 // ==========================================
-
 async function insertMessage(env: Env, interviewId: string, speaker: string, content: string, audioUrl: string | null = null, rawTranscript: string | null = null) {
 	const body: any = { interview_id: interviewId, speaker, cleaned_transcript: content };
 	if (audioUrl) body.audio_url = audioUrl;
@@ -393,9 +423,9 @@ async function callOpenAI(env: Env, messages: any[], jsonMode: boolean = false) 
 		model: 'gpt-4o-mini',
 		messages: messages,
 		temperature: 0.7,
-		max_tokens: 1000, // INCREASED from 300 to 1000 to prevent JSON cutoff on long answers
+		max_tokens: 1000, 
 	};
-	
+
 	if (jsonMode) {
 		body.response_format = { type: "json_object" };
 	}
@@ -405,7 +435,6 @@ async function callOpenAI(env: Env, messages: any[], jsonMode: boolean = false) 
 		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
 		body: JSON.stringify(body),
 	});
-	
 	if (!res.ok) throw new Error('Failed to communicate with OpenAI API');
 	const data = (await res.json()) as any;
 	return data.choices[0].message.content.trim();

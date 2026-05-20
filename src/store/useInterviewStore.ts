@@ -56,14 +56,25 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   startSession: async (targetInterviewId?: string) => {
     try {
       set({ status: "idle", error: null, isAiThinking: true });
-      const { interviewId, greeting } = await api.startInterview(targetInterviewId);
+      const data = await api.startInterview(targetInterviewId);
       
-      set({
-        status: "active",
-        interviewId,
-        history: [{ role: "ai", content: greeting }],
-        isAiThinking: false,
-      });
+      if (data.status === 'resumed') {
+        // If resuming, skip greeting and load full history
+        set({
+          status: "active",
+          interviewId: data.interviewId,
+          history: data.history,
+          isAiThinking: false,
+        });
+      } else {
+        // Fresh start
+        set({
+          status: "active",
+          interviewId: data.interviewId,
+          history: [{ role: "ai", content: data.greeting }],
+          isAiThinking: false,
+        });
+      }
     } catch (error: any) {
       set({
         error: error.message || "Failed to start session",
