@@ -694,19 +694,21 @@ export function Dashboard() {
                 </a>
 
                 <div className="flex flex-wrap gap-2 mb-2 mt-2">
-                  <span
-                    className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
-                      interview.status === "completed"
-                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-                        : interview.status === "active"
-                          ? "bg-blue-500/10 text-blue-400 border-blue-500/20"
-                          : interview.status === "cancelled"
-                            ? "bg-red-500/10 text-red-400 border-red-500/20"
-                            : "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                    }`}
-                  >
-                    {interview.status}
-                  </span>
+                  {(() => {
+                    const isExpired = interview.status === "pending" && interview.expires_at && new Date() > new Date(interview.expires_at);
+                    const displayStatus = isExpired ? "expired" : interview.status;
+                    return (
+                      <span className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
+                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : 
+                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border-blue-500/20" :
+                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border-red-500/20" :
+                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border-zinc-500/20" :
+                        "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                      }`}>
+                        {displayStatus}
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -738,25 +740,18 @@ export function Dashboard() {
                 {interview.expires_at && (
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-zinc-500">Link Expires</span>
-                    <span className="text-zinc-200 font-medium">
-                      {new Date(interview.expires_at).toLocaleString([], {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
-                    </span>
+                    <span className="text-zinc-200 font-medium">{new Date(interview.expires_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
                   </div>
                 )}
-                {interview.status === "pending" && interview.otp && (
+                {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
                   <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
                     <span className="text-zinc-500">Candidate Access PIN</span>
-                    <span className="text-amber-400 font-mono font-bold tracking-widest text-base">
-                      {interview.otp}
-                    </span>
+                    <span className="text-amber-400 font-mono font-bold tracking-widest text-base">{interview.otp}</span>
                   </div>
                 )}
               </div>
 
-              {interview.status === "pending" && (
+              {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
                 <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
                   <button
                     onClick={(e) => copyExistingLink(e, interview.id)}
@@ -1044,38 +1039,33 @@ export function Dashboard() {
                   </div>
                 </td>
                 <td className="p-5">
-                  <span
-                    className={`px-3 py-1.5 text-xs rounded-full font-medium ${
-                      int.status === "completed"
-                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                        : int.status === "active"
-                          ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
-                          : int.status === "cancelled"
-                            ? "bg-red-500/10 text-red-400 border border-red-500/20"
-                            : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                    }`}
-                  >
-                    {int.status}
-                  </span>
+                  {(() => {
+                    const isExpired = int.status === "pending" && int.expires_at && new Date() > new Date(int.expires_at);
+                    const displayStatus = isExpired ? "expired" : int.status;
+                    return (
+                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium ${
+                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : 
+                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
+                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
+                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
+                        "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                      }`}>
+                        {displayStatus}
+                      </span>
+                    );
+                  })()}
                 </td>
                 <td className="p-5">
-                  <div className="text-sm text-zinc-300">
-                    {int.interview_type}
-                  </div>
+                  <div className="text-sm text-zinc-300">{int.interview_type}</div>
                   <div className="text-xs text-zinc-500">{int.difficulty}</div>
                 </td>
                 <td className="p-5 text-sm text-zinc-400 flex items-center">
-                  <Clock className="w-4 h-4 mr-2 opacity-50" />
-                  {int.scheduled_at
-                    ? new Date(int.scheduled_at).toLocaleString([], {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })
-                    : "N/A"}
+                  <Clock className="w-4 h-4 mr-2 opacity-50"/> 
+                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'N/A'}
                 </td>
                 <td className="p-5 text-right">
                   <div className="flex items-center justify-end space-x-3">
-                    {int.status === "pending" && (
+                    {int.status === "pending" && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
                       <button
                         onClick={(e) => copyExistingLink(e, int.id)}
                         title="Copy Invite Link"
