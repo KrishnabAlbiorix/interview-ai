@@ -67,6 +67,7 @@ export function Dashboard() {
     position: "",
     interview_type: "Technical",
     difficulty: "Medium",
+    duration: 15, // New field
     date: minDate,
     time: getMinTime(minDate),
     expiration: "24", // Default 24 hours
@@ -206,6 +207,7 @@ export function Dashboard() {
           position: inviteForm.position || "Software Engineer",
           interview_type: inviteForm.interview_type,
           difficulty: inviteForm.difficulty,
+          duration: Number(inviteForm.duration), // Inject duration
           scheduled_at: scheduledAt,
           expires_at: expiresAt,
           status: "pending",
@@ -285,6 +287,7 @@ export function Dashboard() {
       position: "",
       interview_type: "Technical",
       difficulty: "Medium",
+      duration: 15,
       date: minDate,
       time: getMinTime(minDate),
       expiration: "24",
@@ -443,10 +446,29 @@ export function Dashboard() {
                     Schedule & Expiration
                   </h3>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                     <div>
                       <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
-                        Valid For (Expiration)
+                        Duration
+                      </label>
+                      <select
+                        value={inviteForm.duration}
+                        onChange={(e) =>
+                          setInviteForm({
+                            ...inviteForm,
+                            duration: Number(e.target.value),
+                          })
+                        }
+                        className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer"
+                      >
+                        <option value={15}>15 Minutes</option>
+                        <option value={30}>30 Minutes</option>
+                        <option value={45}>45 Minutes</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
+                        Valid For
                       </label>
                       <select
                         value={inviteForm.expiration}

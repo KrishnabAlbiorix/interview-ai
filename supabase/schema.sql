@@ -20,6 +20,7 @@ create table public.interviews (
     position text default 'Software Engineer',
     interview_type text default 'Technical',
     difficulty text default 'Medium',
+    duration integer default 15,
     status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled')),
     invite_token uuid default uuid_generate_v4(),
     started_at timestamp with time zone,

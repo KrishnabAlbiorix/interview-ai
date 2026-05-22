@@ -238,7 +238,7 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
       setAuthError('');
       // Auto-resume if they were already active before losing connection
       if (interviewData.status === 'active') {
-         startSession(targetId || undefined);
+         startSession(targetId || undefined, interviewData?.duration);
       }
     } else {
       setAuthError('Invalid email or Access PIN. Please try again.');
@@ -398,7 +398,7 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
         )}
         
         <button
-          onClick={() => startSession(targetId || undefined)}
+          onClick={() => startSession(targetId || undefined, interviewData?.duration)}
           disabled={isAiThinking || (!canStart && interviewStatus !== 'active')}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
@@ -435,9 +435,38 @@ function ActiveInterviewScreen() {
     endSession,
     isCodingMode,
     toggleCodingMode,
+    duration,
+    startedAt
   } = useInterviewStore();
   const { speak, isListening, cancelSpeech } = useSpeech();
   const lastSpokenIndex = useRef(-1);
+
+  // --- Timer Logic ---
+  const [timeLeft, setTimeLeft] = useState(duration * 60);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    const interval = setInterval(() => {
+      const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+      const remaining = (duration * 60) - elapsedSeconds;
+
+      if (remaining <= 0) {
+        clearInterval(interval);
+        setTimeLeft(0);
+        cancelSpeech();
+        endSession(); 
+      } else {
+        setTimeLeft(remaining);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [startedAt, duration, cancelSpeech, endSession]);
+
+  const formatTime = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
 
   const currentQuestion =
     [...history].reverse().find((msg) => msg.role === "ai")?.content || "";
@@ -474,6 +503,14 @@ function ActiveInterviewScreen() {
             ></div>
             <span className="text-xs font-medium text-zinc-300 uppercase tracking-widest">
               {isAiThinking ? "Processing" : "Live"}
+            </span>
+          </div>
+
+          {/* Real-time Countdown Timer */}
+          <div className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border ${timeLeft < 120 ? 'bg-red-500/10 border-red-500/30 text-red-400 animate-pulse' : 'bg-zinc-900/80 border-zinc-700/50 text-zinc-300'}`}>
+            <Clock className="w-3.5 h-3.5" />
+            <span className="text-xs font-bold font-mono tracking-wider">
+              {formatTime(timeLeft)}
             </span>
           </div>
         </div>

@@ -10,6 +10,8 @@ interface InterviewState {
   status: "idle" | "active" | "completed";
   interviewId: string | null;
   history: TranscriptMsg[];
+  duration: number;
+  startedAt: number | null;
 
   isAiThinking: boolean;
   isAiSpeaking: boolean;
@@ -23,7 +25,7 @@ interface InterviewState {
   codeOutput: string;
 
   // Actions
-  startSession: (targetInterviewId?: string) => Promise<void>;
+  startSession: (targetInterviewId?: string, duration?: number) => Promise<void>;
   submitCandidateAnswer: (text: string, audioBase64?: string) => Promise<void>;
   endSession: () => Promise<void>;
   setAiSpeaking: (isSpeaking: boolean) => void;
@@ -43,6 +45,8 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   status: "idle",
   interviewId: null,
   history: [],
+  duration: 15,
+  startedAt: null,
   isAiThinking: false,
   isAiSpeaking: false,
   isMicrophoneActive: false,
@@ -53,7 +57,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   language: "javascript",
   codeOutput: "",
 
-  startSession: async (targetInterviewId?: string) => {
+  startSession: async (targetInterviewId?: string, duration?: number) => {
     try {
       set({ status: "idle", error: null, isAiThinking: true });
       const data = await api.startInterview(targetInterviewId);
@@ -65,6 +69,8 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
           interviewId: data.interviewId,
           history: data.history,
           isAiThinking: false,
+          duration: duration || 15,
+          startedAt: Date.now(),
         });
       } else {
         // Fresh start
@@ -73,6 +79,8 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
           interviewId: data.interviewId,
           history: [{ role: "ai", content: data.greeting }],
           isAiThinking: false,
+          duration: duration || 15,
+          startedAt: Date.now(),
         });
       }
     } catch (error: any) {
