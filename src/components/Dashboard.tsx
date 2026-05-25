@@ -66,11 +66,12 @@ export function Dashboard() {
     candidate_email: "",
     position: "",
     interview_type: "Technical",
+    technical_format: "Mix",
     difficulty: "Medium",
-    duration: 15, // New field
+    duration: 15,
     date: minDate,
     time: getMinTime(minDate),
-    expiration: "24", // Default 24 hours
+    expiration: "24",
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -206,8 +207,9 @@ export function Dashboard() {
           candidate_email: inviteForm.candidate_email,
           position: inviteForm.position || "Software Engineer",
           interview_type: inviteForm.interview_type,
+          technical_format: inviteForm.interview_type === "Technical" ? inviteForm.technical_format : null,
           difficulty: inviteForm.difficulty,
-          duration: Number(inviteForm.duration), // Inject duration
+          duration: Number(inviteForm.duration),
           scheduled_at: scheduledAt,
           expires_at: expiresAt,
           status: "pending",
@@ -286,6 +288,7 @@ export function Dashboard() {
       candidate_email: "",
       position: "",
       interview_type: "Technical",
+      technical_format: "Mix",
       difficulty: "Medium",
       duration: 15,
       date: minDate,
@@ -418,6 +421,29 @@ export function Dashboard() {
                         <option value="HR Screen">HR Screen</option>
                       </select>
                     </div>
+
+                    {inviteForm.interview_type === "Technical" && (
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
+                          Technical Format
+                        </label>
+                        <select
+                          value={inviteForm.technical_format}
+                          onChange={(e) =>
+                            setInviteForm({
+                              ...inviteForm,
+                              technical_format: e.target.value,
+                            })
+                          }
+                          className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors appearance-none cursor-pointer"
+                        >
+                          <option value="Mix">Mix (Questions + Coding)</option>
+                          <option value="Questions Only">Questions Only</option>
+                          <option value="Coding Round Only">Coding Round Only (No Questions)</option>
+                        </select>
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
                         Difficulty Level

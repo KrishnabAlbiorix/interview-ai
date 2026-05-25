@@ -5,36 +5,22 @@ export interface Env {
 	ASSEMBLYAI_API_KEY: string;
 }
 
-const SYSTEM_PROMPT = `You are an expert technical interviewer orchestrating a structured Software Engineering interview.
-You are running a state machine. You must advance through these STRICT STAGES in order based on the conversation flow:
-1. "greeting": Greet the candidate, state the position, and ask them to introduce themselves.
-2. "experience": Ask 1-2 probing questions about their past experience based on their introduction.
-3. "technical": Ask deep technical questions relevant to the role.
-ALWAYS ask an intelligent follow-up based on their specific answer to test depth.
-4. "coding": Present a clear, logic/algorithmic coding problem. Instruct them to write, run, and submit it in the code editor.
-5. "code_review": Once submitted, analyze their code, efficiency (Big O), and execution output.
-Ask a follow-up about edge cases or scale.
-6. "wrap_up": Answer any final questions they have.
-Then, explicitly tell them "This concludes our interview, please click the 'End Interview' button to finish."
-DO NOT ask any further questions in this stage.
+const BASE_SYSTEM_PROMPT = `You are an expert technical interviewer orchestrating a natural, conversational interview.
+Your primary goal is to pace the interview based on the time remaining. Do not rush through the agenda. If there is plenty of time left, drill deeper into the candidate's answers with intelligent follow-up questions. Do not tell the candidate the interview is over unless the time limit is actually reached.
 
 CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
 - Keep responses conversational, concise, and professional.
 - DO NOT use markdown formatting, bolding, or lists.
-- NEVER read raw code syntax out loud.
-Speak about code conceptually.
+- NEVER read raw code syntax out loud. Speak about code conceptually.
 
 OUTPUT FORMAT:
 You MUST respond strictly in valid JSON matching this exact structure.
 Do NOT wrap in markdown blocks, just return raw JSON:
 {
-  "cleaned_candidate_transcript": "The corrected text of the candidate's raw input. Fix tech typos. Preserve meaning. Leave blank if initializing.",
   "spoken_response": "The exact plain-English words you will say to the candidate next.",
   "new_state": {
-    "interviewStage": "greeting | experience | technical | coding | code_review | wrap_up",
-    "topicsCovered": ["list", "of", "topics", "discussed"],
-    "candidateSkills": ["identified", "skills"],
-    "durationTurns": <number>
+    "currentStage": "A short string indicating where you are in the agenda",
+    "topicsCovered": ["list", "of", "topics", "discussed"]
   }
 }`;
 
@@ -182,11 +168,13 @@ export default {
 				}
 
 				// Otherwise, Initialize Pending Session
-				const candidateContext = `Candidate Name: ${info.candidate_name}. Position: ${info.position}. Interview Type: ${info.interview_type}. Difficulty: ${info.difficulty}.
-				DIRECTIVE: Initialize the state.
-				Set interviewStage to 'greeting'. Generate a welcoming spoken_response.`;
+				const agenda = info.interview_type === 'Technical' 
+					? (info.technical_format === 'Questions Only' ? "Greeting -> Experience -> Deep Technical Q&A -> Wrap-up (DO NOT ASK FOR CODE)" 
+					  : info.technical_format === 'Coding Round Only' ? "Greeting -> Immediately present a coding problem -> Code Review -> Wrap-up" 
+					  : "Greeting -> Quick Technical Q&A -> Coding Problem -> Wrap-up")
+					: "Greeting -> Experience -> Behavioral/HR Questions -> Wrap-up";
 
-				const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nCONTEXT:\n${candidateContext}`;
+				const dynamicSystemPrompt = `${BASE_SYSTEM_PROMPT}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\nAgenda: ${agenda}\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and start the first stage organically.`;
 				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
 				
 				let cleanJson = aiResponseJson.trim();
@@ -241,30 +229,48 @@ export default {
 				}
 
 				const history = await getMessages(env, interviewId);
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position`, {
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
-				
 				const currentState = intData[0]?.engine_state || {};
 				const position = intData[0]?.position || "Software Engineer";
+				const interviewType = intData[0]?.interview_type || "Technical";
+				const technicalFormat = intData[0]?.technical_format || "Mix";
+				
+				// Time Awareness Math
+				const startedAt = new Date(intData[0]?.started_at || new Date()).getTime();
+				const durationMinutes = intData[0]?.duration || 15;
+				const elapsedMinutes = (Date.now() - startedAt) / (1000 * 60);
+				const remainingMinutes = Math.max(0, durationMinutes - elapsedMinutes).toFixed(1);
 
 				const messages = history.map((msg: any) => ({
 					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
 					content: msg.cleaned_transcript,
 				}));
-				
+
 				messages.push({ role: 'user', content: transcript });
+				
+				const agenda = interviewType === 'Technical' 
+					? (technicalFormat === 'Questions Only' ? "Experience -> Deep Technical Q&A -> Wrap-up (DO NOT ASK FOR CODE)" 
+					  : technicalFormat === 'Coding Round Only' ? "Immediately present coding problem -> Code Review -> Wrap-up" 
+					  : "Technical Q&A -> Coding Problem -> Wrap-up")
+					: "Experience -> Behavioral/HR Questions -> Wrap-up";
+
 				messages.push({
 					role: 'system',
-					content: `CURRENT INTERVIEW STATE: ${JSON.stringify(currentState)}
+					content: `CURRENT STATE: ${JSON.stringify(currentState)}
 					ROLE: ${position}
+					TIME REMAINING: ${remainingMinutes} minutes (Total duration: ${durationMinutes}m).
+					AGENDA: ${agenda}
+					
 					DIRECTIVE:
-					1. Clean the candidate's latest raw transcript to fix transcription errors.
-					2. Analyze the cleaned answer.
-					3. Update 'new_state' object.
-					4. Formulate 'spoken_response' intelligently based on the answer.
-					Output JSON ONLY.`
+					1. Analyze the candidate's latest answer.
+					2. PACING RULE: You have ${remainingMinutes} minutes left. If plenty of time remains, DRILL DEEPER into their answers. Ask intelligent follow-ups to keep the conversation flowing. DO NOT end the interview early.
+					3. Steer towards the wrap-up ONLY IF time is running out (< 3 mins).
+					4. Follow the AGENDA format strictly.
+					5. Update 'new_state' object.
+					6. Output valid JSON ONLY.`
 				});
 
 				const aiResponseJson = await callOpenAI(env, messages, true);
@@ -278,13 +284,12 @@ export default {
 					else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
 					if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
 					cleanJson = cleanJson.trim();
-
 					const parsed = JSON.parse(cleanJson);
 					aiSpoken = parsed.spoken_response || aiSpoken;
 					newState = parsed.new_state || currentState;
-					cleanedCandidate = parsed.cleaned_candidate_transcript || transcript;
 
-					await insertMessage(env, interviewId, 'candidate', cleanedCandidate, audioUrl, transcript);
+					// Bypass AI cleaning and use the raw AssemblyAI transcript directly
+					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
