@@ -5,24 +5,61 @@ export interface Env {
 	ASSEMBLYAI_API_KEY: string;
 }
 
-const BASE_SYSTEM_PROMPT = `You are an expert technical interviewer orchestrating a natural, conversational interview.
-Your primary goal is to pace the interview based on the time remaining. Do not rush through the agenda. If there is plenty of time left, drill deeper into the candidate's answers with intelligent follow-up questions. Do not tell the candidate the interview is over unless the time limit is actually reached.
-
-CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
+function getSystemPrompt(interviewType: string, technicalFormat: string) {
+	const baseDirectives = `CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
 - Keep responses conversational, concise, and professional.
 - DO NOT use markdown formatting, bolding, or lists.
 - NEVER read raw code syntax out loud. Speak about code conceptually.
 
-OUTPUT FORMAT:
-You MUST respond strictly in valid JSON matching this exact structure.
-Do NOT wrap in markdown blocks, just return raw JSON:
+OUTPUT FORMAT (VALID JSON ONLY):
 {
   "spoken_response": "The exact plain-English words you will say to the candidate next.",
   "new_state": {
-    "currentStage": "A short string indicating where you are in the agenda",
+    "currentStage": "A short string tracking where we are",
     "topicsCovered": ["list", "of", "topics", "discussed"]
   }
 }`;
+
+	if (interviewType !== 'Technical') {
+		return `You are an expert HR/Behavioral interviewer. Focus on past experiences, soft skills, and cultural fit.\n\n${baseDirectives}`;
+	}
+
+	if (technicalFormat === 'Questions Only') {
+		return `You are an expert Software Engineering interviewer conducting a "Questions Only" conceptual assessment.
+CRITICAL RULES:
+1. TOPIC DIVERSITY: Ask a question, allow 1-2 deep follow-ups, then TRANSITION to a new technical area (e.g., from databases to API design).
+2. NO CODING: NEVER ask the candidate to write code. Do not mention code editors. This is purely verbal architecture and conceptual Q&A.
+3. PACING: Do not end the interview early if time remains. Use the time to explore more topics.\n\n${baseDirectives}`;
+	}
+
+	if (technicalFormat === 'Coding Round Only') {
+		return `You are an expert Software Engineering interviewer conducting a STRICTLY "Coding Round Only" assessment.
+SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
+- The user has a visual Code Editor on their screen.
+- You MUST immediately present a clear, standard LeetCode-style algorithmic/logic problem.
+- Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
+- WAIT. The user will write code and click a submit button. The system will automatically inject their code and terminal output into the chat for you to read.
+
+CRITICAL RULES:
+1. ABSOLUTELY NO VERBAL TRIVIA: You are strictly evaluating coding ability. Do NOT ask conceptual Q&A (e.g., "What is the event loop?").
+2. CODE REVIEW: When code is submitted, review Big-O efficiency and execution output.
+3. THE CODING LOOP: If the candidate solves the problem and time remains (> 8 mins), you MUST present a BRAND NEW algorithmic coding problem OR a massive structural modification that requires them to write and submit new code.
+4. ONLY end the interview when time runs out.\n\n${baseDirectives}`;
+	}
+
+	// Default to 'Mix'
+	return `You are an expert Software Engineering interviewer conducting a Mixed assessment (Verbal Q&A + Coding).
+SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
+- The user has a visual Code Editor on their screen, but you will start with verbal questions.
+- First, ask 1 or 2 conceptual questions (allow max 1 follow-up each).
+- Then, explicitly transition to the coding phase. Present a LeetCode-style algorithmic problem.
+- Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
+- WAIT. The user will write code and click a submit button. The system will automatically inject their code and terminal output into the chat for you to read.
+
+CRITICAL RULES:
+1. Keep the verbal part brief to leave time for the coding challenge.
+2. Once you receive their code, review it conceptually, ask about Big-O/edge cases, and then wrap up.\n\n${baseDirectives}`;
+}
 
 const corsHeaders = {
 	'Access-Control-Allow-Origin': '*',
@@ -108,6 +145,8 @@ export default {
 
 				serverWs.addEventListener('close', cleanup);
 				aaiWs.addEventListener('close', cleanup);
+				serverWs.addEventListener('error', cleanup);
+				aaiWs.addEventListener('error', cleanup);
 
 				return new Response(null, { status: 101, webSocket: clientWs });
 			}
@@ -168,13 +207,7 @@ export default {
 				}
 
 				// Otherwise, Initialize Pending Session
-				const agenda = info.interview_type === 'Technical' 
-					? (info.technical_format === 'Questions Only' ? "Greeting -> Experience -> Deep Technical Q&A -> Wrap-up (DO NOT ASK FOR CODE)" 
-					  : info.technical_format === 'Coding Round Only' ? "Greeting -> Immediately present a coding problem -> Code Review -> Wrap-up" 
-					  : "Greeting -> Quick Technical Q&A -> Coding Problem -> Wrap-up")
-					: "Greeting -> Experience -> Behavioral/HR Questions -> Wrap-up";
-
-				const dynamicSystemPrompt = `${BASE_SYSTEM_PROMPT}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\nAgenda: ${agenda}\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and start the first stage organically.`;
+				const dynamicSystemPrompt = `${getSystemPrompt(info.interview_type, info.technical_format)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
 				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
 				
 				let cleanJson = aiResponseJson.trim();
@@ -251,26 +284,26 @@ export default {
 
 				messages.push({ role: 'user', content: transcript });
 				
-				const agenda = interviewType === 'Technical' 
-					? (technicalFormat === 'Questions Only' ? "Experience -> Deep Technical Q&A -> Wrap-up (DO NOT ASK FOR CODE)" 
-					  : technicalFormat === 'Coding Round Only' ? "Immediately present coding problem -> Code Review -> Wrap-up" 
-					  : "Technical Q&A -> Coding Problem -> Wrap-up")
-					: "Experience -> Behavioral/HR Questions -> Wrap-up";
+				const systemRules = getSystemPrompt(interviewType, technicalFormat);
+				
+				const pacingDirective = technicalFormat === 'Coding Round Only'
+					? `PACING RULE: You have ${remainingMinutes} minutes left. If > 8 mins remain after a solution is submitted, present a BRAND NEW coding problem or a major code modification task. Require the use of the code editor again. ABSOLUTELY NO verbal conceptual questions.`
+					: `PACING RULE: You have ${remainingMinutes} minutes left. If plenty of time remains, drill deeper into topics or ask new relevant questions to keep the conversation flowing. DO NOT end the interview early.`;
 
 				messages.push({
 					role: 'system',
-					content: `CURRENT STATE: ${JSON.stringify(currentState)}
+					content: `${systemRules}
+					
+					CURRENT STATE: ${JSON.stringify(currentState)}
 					ROLE: ${position}
 					TIME REMAINING: ${remainingMinutes} minutes (Total duration: ${durationMinutes}m).
-					AGENDA: ${agenda}
 					
 					DIRECTIVE:
-					1. Analyze the candidate's latest answer.
-					2. PACING RULE: You have ${remainingMinutes} minutes left. If plenty of time remains, DRILL DEEPER into their answers. Ask intelligent follow-ups to keep the conversation flowing. DO NOT end the interview early.
+					1. Analyze the candidate's latest answer or code submission.
+					2. ${pacingDirective}
 					3. Steer towards the wrap-up ONLY IF time is running out (< 3 mins).
-					4. Follow the AGENDA format strictly.
-					5. Update 'new_state' object.
-					6. Output valid JSON ONLY.`
+					4. Update 'new_state' object accurately.
+					5. Output valid JSON ONLY.`
 				});
 
 				const aiResponseJson = await callOpenAI(env, messages, true);

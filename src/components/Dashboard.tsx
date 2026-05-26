@@ -49,16 +49,16 @@ export function Dashboard() {
     return days;
   };
 
-  // Helper function to calculate the minimum time (Current time + 1 hour if today)
+  // Helper function to calculate the minimum time (Current time for testing)
   const getMinTime = (selectedDate: string) => {
     if (selectedDate === minDate) {
       const now = new Date();
-      now.setHours(now.getHours() + 1); // Add 1 hour buffer
+      // 1 hour buffer removed for testing purposes
       const hh = String(now.getHours()).padStart(2, "0");
       const mm = String(now.getMinutes()).padStart(2, "0");
       return `${hh}:${mm}`;
     }
-    return "00:00"; // No restriction for future days
+    return "00:00";
   };
 
   const [inviteForm, setInviteForm] = useState({
@@ -154,7 +154,7 @@ export function Dashboard() {
     if (newDate === minDate && inviteForm.time < minRequiredTime) {
       newTime = minRequiredTime;
       setTimeError(
-        `Time automatically adjusted. Must be at least 1 hour from now.`,
+        `Time automatically adjusted to current time.`,
       );
     } else {
       setTimeError("");
@@ -674,7 +674,7 @@ export function Dashboard() {
                     <span>Time</span>
                     {inviteForm.date === minDate && (
                       <span className="text-zinc-500 lowercase">
-                        (min 1 hr buffer)
+                        (current time or later)
                       </span>
                     )}
                   </label>
