@@ -38,13 +38,13 @@ SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
 - The user has a visual Code Editor on their screen.
 - You MUST immediately present a clear, standard LeetCode-style algorithmic/logic problem.
 - Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
-- WAIT. The user will write code and click a submit button. The system will automatically inject their code and terminal output into the chat for you to read.
+- WAIT. The system will inject a block starting with "I have completed the code..." when they hit submit.
 
 CRITICAL RULES:
-1. ABSOLUTELY NO VERBAL TRIVIA: You are strictly evaluating coding ability. Do NOT ask conceptual Q&A (e.g., "What is the event loop?").
-2. CODE REVIEW: When code is submitted, review Big-O efficiency and execution output.
-3. THE CODING LOOP: If the candidate solves the problem and time remains (> 8 mins), you MUST present a BRAND NEW algorithmic coding problem OR a massive structural modification that requires them to write and submit new code.
-4. ONLY end the interview when time runs out.\n\n${baseDirectives}`;
+1. VERBAL CHATTER VS SUBMISSION: If the user is just thinking out loud, muttering, or testing code verbally without the explicit code payload, DO NOT evaluate them and DO NOT give a new problem. Reply with a short, patient 1-sentence encouragement (e.g., "Take your time," or "Let me know when you submit") and WAIT.
+2. CODE REVIEW: ONLY when you receive the explicit injected code block, review Big-O efficiency and execution output.
+3. THE CODING LOOP: If they explicitly submit a solution and time remains (> 8 mins), you MUST present a BRAND NEW algorithmic problem.
+4. ABSOLUTELY NO VERBAL TRIVIA: Do NOT ask conceptual Q&A.\n\n${baseDirectives}`;
 	}
 
 	// Default to 'Mix'
@@ -287,8 +287,8 @@ export default {
 				const systemRules = getSystemPrompt(interviewType, technicalFormat);
 				
 				const pacingDirective = technicalFormat === 'Coding Round Only'
-					? `PACING RULE: You have ${remainingMinutes} minutes left. If > 8 mins remain after a solution is submitted, present a BRAND NEW coding problem or a major code modification task. Require the use of the code editor again. ABSOLUTELY NO verbal conceptual questions.`
-					: `PACING RULE: You have ${remainingMinutes} minutes left. If plenty of time remains, drill deeper into topics or ask new relevant questions to keep the conversation flowing. DO NOT end the interview early.`;
+					? `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If the candidate's input does NOT contain code, they are just thinking out loud. Acknowledge briefly and WAIT. ONLY IF they submitted code and > 8 mins remain, present a BRAND NEW coding problem. ABSOLUTELY NO verbal conceptual questions.`
+					: `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If they are working on a coding problem and just thinking out loud, acknowledge briefly and WAIT. Otherwise, if plenty of time remains, drill deeper into topics or ask new relevant questions. DO NOT end early.`;
 
 				messages.push({
 					role: 'system',
