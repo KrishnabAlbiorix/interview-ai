@@ -10,13 +10,15 @@ export const useSpeech = () => {
   
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  
+  const pingIntervalRef = useRef<number | null>(null); // Keep-alive reference
+
   // MediaRecorder refs for saving audio chunks
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
 
   const stopListening = useCallback(() => {
+    if (pingIntervalRef.current) { window.clearInterval(pingIntervalRef.current); pingIntervalRef.current = null; }
     if (audioContextRef.current) { audioContextRef.current.close(); audioContextRef.current = null; }
     if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
     
@@ -35,7 +37,16 @@ export const useSpeech = () => {
 
       ws.onopen = async () => {
         setIsListening(true);
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
+
+        // Start Ping-Pong Keep-Alive (every 20 seconds)
+        pingIntervalRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
         
         // --- Setup MediaRecorder for Supabase Storage ---
         audioChunksRef.current = [];
@@ -81,6 +92,24 @@ export const useSpeech = () => {
             ws.send(pcm16.buffer);
           }
         };
+
+        } catch (err: any) {
+          console.error("[Speech Hook] Microphone access error:", err);
+          
+          let errorMsg = "Microphone access failed. Please check your browser permissions.";
+          if (err.name === "NotAllowedError" || err.message?.includes("Permission denied")) {
+            errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
+          } else if (err.name === "NotFoundError" || err.message?.includes("Requested device not found")) {
+            errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
+          }
+
+          useInterviewStore.setState({ 
+            error: errorMsg,
+            isAiThinking: false 
+          });
+          
+          stopListening();
+        }
       };
 
       ws.onmessage = (event) => {
@@ -95,7 +124,24 @@ export const useSpeech = () => {
           // Ignore parse errors from raw binary
         }
       };
-    } catch (err) { console.error(err); stopListening(); }
+    } catch (err: any) { 
+      console.error("[Speech Hook] Microphone access error:", err);
+      
+      let errorMsg = "Microphone access failed. Please check your browser permissions.";
+      if (err.name === "NotAllowedError" || (err.message && err.message.includes("Permission denied"))) {
+        errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
+      } else if (err.name === "NotFoundError" || (err.message && err.message.includes("Requested device not found"))) {
+        errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
+      }
+
+      // Surface the error to the global Zustand store so the UI displays the red banner
+      useInterviewStore.setState({ 
+        error: errorMsg,
+        isAiThinking: false 
+      });
+      
+      stopListening(); 
+    }
   }, [submitCandidateAnswer, stopListening]);
 
   const speak = useCallback((text: string) => {

@@ -118,8 +118,24 @@ export default {
 				};
 
 				serverWs.addEventListener('message', (event) => {
-					if (isAaiReady && aaiWs.readyState === WebSocket.OPEN) aaiWs.send(event.data);
-					else messageBuffer.push(event.data);
+					// Intercept client-side pings to keep the Cloudflare connection alive
+					if (typeof event.data === 'string') {
+						try {
+							const parsed = JSON.parse(event.data);
+							if (parsed.type === 'ping') {
+								serverWs.send(JSON.stringify({ type: 'pong' }));
+								return; // Do NOT forward to AssemblyAI (it would break their parser)
+							}
+						} catch (e) {
+							// Not JSON, continue to normal handling
+						}
+					}
+
+					if (isAaiReady && aaiWs.readyState === WebSocket.OPEN) {
+						aaiWs.send(event.data);
+					} else {
+						messageBuffer.push(event.data);
+					}
 				});
 
 				aaiWs.onmessage = (event: any) => {

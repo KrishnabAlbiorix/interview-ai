@@ -21,6 +21,7 @@ import {
   Clock,
   XCircle,
   Lock,
+  Check,
 } from "lucide-react";
 import { CodeEditor } from "./components/CodeEditor";
 import { Dashboard } from "./components/Dashboard";
@@ -147,6 +148,17 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
   const [isVerified, setIsVerified] = useState(false);
   const [authForm, setAuthForm] = useState({ email: '', otp: '' });
   const [authError, setAuthError] = useState('');
+
+  // Compliance & Hardware States
+  const [hasConsent, setHasConsent] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    const checkMobile = () => setIsMobile(window.innerWidth < 768);
+    checkMobile(); // Check on mount
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
 
   useEffect(() => {
     if (!targetId) {
@@ -391,15 +403,43 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
           <div className="bg-amber-500/10 border border-amber-500/20 text-amber-400 px-4 py-3 rounded-lg flex items-center space-x-2 mb-6 animate-fade-in">
             <Clock className="w-5 h-5" />
             <span className="font-medium text-sm">
-              Scheduled for {scheduleTime?.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. 
+              Scheduled for {scheduleTime?.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}.
               {timeMessage && ` (${timeMessage})`}
             </span>
           </div>
         )}
+
+        {isMobile && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-4 rounded-xl flex items-start space-x-3 mb-6 text-left max-w-md animate-fade-in">
+            <AlertTriangle className="w-6 h-6 shrink-0 mt-0.5" />
+            <span className="text-sm leading-relaxed">
+              <strong>Mobile Device Detected:</strong> This assessment requires a desktop or laptop computer. The integrated code editor and AI environment are not supported on mobile devices. Please switch to a larger screen to continue.
+            </span>
+          </div>
+        )}
+
+        {!isMobile && interviewStatus !== 'active' && (
+          <label className="flex items-start space-x-3 text-left mb-8 cursor-pointer group max-w-md animate-fade-in">
+            <div className="relative flex items-start mt-0.5">
+              <input
+                type="checkbox"
+                checked={hasConsent}
+                onChange={(e) => setHasConsent(e.target.checked)}
+                className="peer sr-only"
+              />
+              <div className="w-5 h-5 rounded border border-zinc-600 bg-zinc-900/50 peer-checked:bg-indigo-500 peer-checked:border-indigo-500 flex items-center justify-center transition-all">
+                <Check className="w-3.5 h-3.5 text-white opacity-0 peer-checked:opacity-100 transition-opacity" />
+              </div>
+            </div>
+            <span className="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors leading-relaxed">
+              I consent to having my microphone audio recorded, transcribed, and analyzed by AI for the purpose of this interview evaluation.
+            </span>
+          </label>
+        )}
         
         <button
           onClick={() => startSession(targetId || undefined, interviewData?.duration)}
-          disabled={isAiThinking || (!canStart && interviewStatus !== 'active')}
+          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
