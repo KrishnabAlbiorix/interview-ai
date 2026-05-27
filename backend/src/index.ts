@@ -213,16 +213,20 @@ export default {
 			if (request.method === 'POST' && relMatch) {
 				const interviewId = relMatch[1];
 				const { clientId } = await request.json().catch(()=>({})) as any;
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+				
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,status`, {
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
 				});
 				const intData = await intRes.json() as any[];
-				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
+				
+				// Only apply the abandoned status if they were currently active and owned the lock
+				if (intData[0] && intData[0].engine_state?.session_client_id === clientId && intData[0].status === 'active') {
 					const newState = { ...intData[0].engine_state, last_heartbeat: null };
+					// Instantly mark as incomplete
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState })
+						body: JSON.stringify({ status: 'incomplete', engine_state: newState })
 					});
 				}
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -250,31 +254,46 @@ export default {
 				const clientId = crypto.randomUUID();
 				const nowIso = new Date().toISOString();
 
-				// STRICT CHECK: ACTIVE SESSION LOCK
-				if (info.status === 'active') {
+				// STRICT CHECK: ACTIVE SESSION LOCK & REJOIN WINDOW
+				if (['active', 'incomplete', 'partially_completed'].includes(info.status)) {
 					const lastHeartbeatStr = info.engine_state?.last_heartbeat;
-					if (lastHeartbeatStr) {
-						const lastHeartbeat = new Date(lastHeartbeatStr).getTime();
-						const now = new Date().getTime();
-						// If the last heartbeat was less than 15 seconds ago, BLOCK access entirely.
-						if (now - lastHeartbeat < 15000) {
-							return new Response(JSON.stringify({ 
-								error: "This session is currently active on another device or tab. Please close it there, wait 15 seconds, and try again.",
-								type: 'SESSION_LOCKED'
-							}), { status: 409, headers: corsHeaders });
-						}
+					const lastHeartbeat = lastHeartbeatStr ? new Date(lastHeartbeatStr).getTime() : new Date(info.started_at).getTime();
+					const now = new Date().getTime();
+					const timeSinceHb = now - lastHeartbeat;
+
+					// 1. Concurrency Lock: Prevent multiple joins if recently active (< 60s)
+					if (info.status === 'active' && timeSinceHb < 60000) {
+						return new Response(JSON.stringify({ 
+							error: "This session is currently active. If you just disconnected, please wait 60 seconds for the connection to clear before rejoining.",
+							type: 'SESSION_LOCKED'
+						}), { status: 409, headers: corsHeaders });
 					}
 
+					// 2. 5-Minute Rejoin Expiration Lock
+					if (timeSinceHb > 300000) {
+						// Auto-mark as partially completed since the 5 minute window passed
+						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+							method: 'PATCH',
+							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+							body: JSON.stringify({ status: 'partially_completed' }),
+						});
+						return new Response(JSON.stringify({ 
+							error: "Your 5-minute window to reconnect has expired. This assessment is permanently closed.",
+							type: 'SESSION_EXPIRED'
+						}), { status: 403, headers: corsHeaders });
+					}
+
+					// 3. Valid Rejoin (within 5 mins) -> Resume the session
 					const history = await getMessages(env, interviewId);
 					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
-					
 					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
+					
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState }),
+						body: JSON.stringify({ status: 'active', engine_state: newState }), // Ensure status goes back to active
 					});
-
+					
 					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
 						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 					});

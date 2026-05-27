@@ -135,7 +135,7 @@ export default function App() {
 // SCREEN 1: Welcome & Verification Screen
 // ==========================================
 function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, isDuplicateTab?: boolean }) {
-  const { startSession, isAiThinking } = useInterviewStore();
+  const { startSession, isAiThinking, error, clearError } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
   const [loadingInfo, setLoadingInfo] = useState(true);
@@ -180,7 +180,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
       setInterviewData(data);
       setInterviewStatus(data.status);
       
-      if (data.status === 'completed' || data.status === 'cancelled') {
+      if (data.status === 'completed' || data.status === 'cancelled' || data.status === 'partially_completed') {
         setCanStart(false);
         setLoadingInfo(false);
         return;
@@ -200,6 +200,10 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
 
       if (data.scheduled_at) {
         setScheduleTime(new Date(data.scheduled_at));
+        // Bypass the timer lock if they are returning to an already started session
+        if (data.status === 'incomplete' || data.status === 'active') {
+          setCanStart(true);
+        }
       } else {
         setCanStart(true);
       }
@@ -208,6 +212,14 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     
     fetchInfo();
   }, [targetId]);
+
+  // Watch for the specific 5-minute permanently closed error from the backend
+  useEffect(() => {
+    if (error && error.includes("permanently closed")) {
+      setInterviewStatus("partially_completed");
+      clearError(); // Clear the top red toast so we rely purely on the full-screen UI
+    }
+  }, [error, clearError]);
 
   useEffect(() => {
     if (!scheduleTime || interviewStatus !== 'pending') return;
@@ -249,8 +261,8 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     ) {
       setIsVerified(true);
       setAuthError('');
-      // Auto-resume if they were already active before losing connection
-      if (interviewData.status === 'active') {
+      // Auto-resume if they were already active or incomplete before losing connection
+      if (interviewData.status === 'active' || interviewData.status === 'incomplete') {
          startSession(targetId || undefined, interviewData?.duration);
       }
     } else {
@@ -306,16 +318,21 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     );
   }
 
-  // 3. COMPLETED SCREEN
-  if (interviewStatus === 'completed') {
+  // 3. COMPLETED OR PARTIALLY COMPLETED SCREEN
+  if (interviewStatus === 'completed' || interviewStatus === 'partially_completed') {
+    const isPartial = interviewStatus === 'partially_completed';
     return (
-      <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-indigo-500/20">
-        <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
-          <CheckCircle2 className="w-10 h-10 text-emerald-400" />
+      <div className={`glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border ${isPartial ? 'border-indigo-500/20' : 'border-emerald-500/20'}`}>
+        <div className={`w-20 h-20 rounded-2xl flex items-center justify-center mx-auto mb-8 border ${isPartial ? 'bg-indigo-500/10 border-indigo-500/20' : 'bg-emerald-500/10 border-emerald-500/20'}`}>
+          <CheckCircle2 className={`w-10 h-10 ${isPartial ? 'text-indigo-400' : 'text-emerald-400'}`} />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Assessment Completed</h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
+          Assessment {isPartial ? 'Closed' : 'Completed'}
+        </h1>
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
-          You have successfully completed this interview session. <br/><br/>
+          {isPartial
+            ? "This session was disconnected and the 5-minute reconnect window has expired. The assessment is now permanently closed."
+            : "You have successfully completed this interview session."} <br/><br/>
           The recruiter will review your results and get back to you shortly. You may now close this tab.
         </p>
       </div>
@@ -448,7 +465,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         
         <button
           onClick={() => startSession(targetId || undefined, interviewData?.duration)}
-          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
+          disabled={isAiThinking || (!canStart && interviewStatus === 'pending') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
@@ -459,13 +476,13 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
           <span>
             {isAiThinking 
               ? "Initializing Session..." 
-              : (!canStart && interviewStatus !== 'active') 
+              : (!canStart && interviewStatus === 'pending') 
                 ? "Waiting for Scheduled Time" 
                 : "Begin Assessment"}
           </span>
         </button>
         
-        {!canStart && interviewStatus !== 'active' && (
+        {!canStart && interviewStatus === 'pending' && (
           <p className="text-xs text-zinc-500 mt-4">The "Begin Assessment" button will activate 5 minutes prior to your scheduled time.</p>
         )}
       </div>
@@ -502,17 +519,21 @@ function ActiveInterviewScreen() {
     pulse(); // Initial pulse
     const heartbeatInterval = setInterval(pulse, 10000);
 
-    // 2. Release lock cleanly if they close the browser tab
+    // 2. The Guaranteed Goodbye using keepalive (Bypasses CORS issues)
     const handleUnload = () => {
       api.releaseLock(currentInterviewId, currentClientId);
     };
+    
+    window.addEventListener('pagehide', handleUnload);
     window.addEventListener('beforeunload', handleUnload);
 
     return () => {
       cancelSpeech();
       clearInterval(heartbeatInterval);
+      window.removeEventListener('pagehide', handleUnload);
       window.removeEventListener('beforeunload', handleUnload);
-      // Release lock cleanly when component unmounts
+      
+      // Standard cleanup
       api.releaseLock(currentInterviewId, currentClientId);
     };
   }, [cancelSpeech]);

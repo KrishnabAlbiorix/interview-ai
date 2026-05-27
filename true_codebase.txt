@@ -386,6 +386,8 @@ OPENAI_API_KEY="your_openai_api_key_here"
 # Get this from your AssemblyAI dashboard
 ASSEMBLYAI_API_KEY="your_assemblyai_api_key_here"
 
+RESEND_API_KEY="resend_api_key"
+
 
 // ==========================================
 // File: ./backend/package.json
@@ -420,6 +422,7 @@ export interface Env {
 	SUPABASE_ANON_KEY: string;
 	OPENAI_API_KEY: string;
 	ASSEMBLYAI_API_KEY: string;
+	RESEND_API_KEY: string;
 }
 
 function getSystemPrompt(interviewType: string, technicalFormat: string) {
@@ -503,6 +506,9 @@ export default {
 			if (request.method === 'GET' && path === '/api/stream') {
 				const upgradeHeader = request.headers.get('Upgrade');
 				if (!upgradeHeader || upgradeHeader !== 'websocket') return new Response('Expected Upgrade: websocket', { status: 426 });
+				
+				const interviewId = url.searchParams.get('interviewId');
+				const clientId = url.searchParams.get('clientId');
 
 				const tokenRes = await fetch('https://streaming.assemblyai.com/v3/token?expires_in_seconds=600', {
 					headers: { 'Authorization': env.ASSEMBLYAI_API_KEY }
@@ -515,7 +521,6 @@ export default {
 
 				const aaiUrl = `wss://streaming.assemblyai.com/v3/ws?token=${token}&speech_model=universal-streaming-english&sample_rate=16000&format_turns=true&end_utterance_silence_threshold=500`;
 				const aaiWs = new WebSocket(aaiUrl) as any;
-
 				let messageBuffer: any[] = [];
 				let isAaiReady = false;
 				
@@ -535,13 +540,27 @@ export default {
 				};
 
 				serverWs.addEventListener('message', (event) => {
-					// Intercept client-side pings to keep the Cloudflare connection alive
+					// Intercept client-side pings to verify database lock
 					if (typeof event.data === 'string') {
 						try {
 							const parsed = JSON.parse(event.data);
 							if (parsed.type === 'ping') {
-								serverWs.send(JSON.stringify({ type: 'pong' }));
-								return; // Do NOT forward to AssemblyAI (it would break their parser)
+								if (interviewId && clientId) {
+									fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+										headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+									}).then(res => res.json()).then((data: any) => {
+										// If the lock has been taken by another client, SEVER THE CONNECTION
+										if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
+											serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'KillSession' }));
+											cleanup();
+										} else {
+											serverWs.send(JSON.stringify({ type: 'pong' }));
+										}
+									}).catch(() => serverWs.send(JSON.stringify({ type: 'pong' })));
+								} else {
+									serverWs.send(JSON.stringify({ type: 'pong' }));
+								}
+								return; // Do NOT forward ping to AssemblyAI
 							}
 						} catch (e) {
 							// Not JSON, continue to normal handling
@@ -588,56 +607,99 @@ export default {
 			}
 
 			// ==========================================
-			// ROUTE: START INTERVIEW (UPDATED WITH STRICT SECURITY)
+			// ROUTE: HEARTBEAT & RELEASE LOCK
+			// ==========================================
+			const hbMatch = path.match(/^\/api\/heartbeat\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && hbMatch) {
+				const interviewId = hbMatch[1];
+				const { clientId } = await request.json().catch(()=>({})) as any;
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+				});
+				const intData = await intRes.json() as any[];
+				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
+					const newState = { ...intData[0].engine_state, last_heartbeat: new Date().toISOString() };
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState })
+					});
+				}
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
+			}
+
+			const relMatch = path.match(/^\/api\/release\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && relMatch) {
+				const interviewId = relMatch[1];
+				const { clientId } = await request.json().catch(()=>({})) as any;
+				
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,status`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+				});
+				const intData = await intRes.json() as any[];
+				
+				// Only apply the abandoned status if they were currently active and owned the lock
+				if (intData[0] && intData[0].engine_state?.session_client_id === clientId && intData[0].status === 'active') {
+					const newState = { ...intData[0].engine_state, last_heartbeat: null };
+					
+					// Instantly mark as abandoned
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ status: 'abandoned', engine_state: newState })
+					});
+				}
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
+			}
+
+			// ==========================================
+			// ROUTE: START INTERVIEW (STRICT LOCK ENFORCED)
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
 				const body = await request.json().catch(() => ({})) as any;
 				const interviewId = body.interviewId;
 				
-				if (!interviewId) throw new Error("Anonymous sessions are disabled in Phase 2.");
-
+				if (!interviewId) throw new Error("Anonymous sessions are disabled.");
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
-				
 				if (!intData || intData.length === 0) throw new Error("Interview not found");
 				const info = intData[0];
-
-				// STRICT CHECK 1: Already Completed
+				
 				if (info.status === 'completed') {
 					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
 				}
 
-				// STRICT CHECK 2: Schedule Lockout Enforcement
-				if (info.status === 'pending' && info.scheduled_at) {
-					const scheduledTime = new Date(info.scheduled_at).getTime();
-					const now = new Date().getTime();
-					if (scheduledTime - now > 5 * 60 * 1000) { // Block if more than 5 mins away
-						return new Response(JSON.stringify({ error: "Interview window is not yet open." }), { status: 403, headers: corsHeaders });
-					}
-				}
+				const clientId = crypto.randomUUID();
+				const nowIso = new Date().toISOString();
 
-				// STRICT CHECK 2.5: Expiration Lockout Enforcement
-				if (info.expires_at && info.status === 'pending') {
-					const expiryTime = new Date(info.expires_at).getTime();
-					const now = new Date().getTime();
-					if (now > expiryTime) {
-						return new Response(JSON.stringify({ error: "This interview link has expired." }), { status: 403, headers: corsHeaders });
-					}
-				}
-
-				// STRICT CHECK 3: Resume Active Session
+				// STRICT CHECK: ACTIVE SESSION LOCK
 				if (info.status === 'active') {
+					const lastHeartbeatStr = info.engine_state?.last_heartbeat;
+					if (lastHeartbeatStr) {
+						const lastHeartbeat = new Date(lastHeartbeatStr).getTime();
+						const now = new Date().getTime();
+						// If the last heartbeat was less than 15 seconds ago, BLOCK access entirely.
+						if (now - lastHeartbeat < 15000) {
+							return new Response(JSON.stringify({ 
+								error: "This session is currently active on another device or tab. Please close it there, wait 15 seconds, and try again.",
+								type: 'SESSION_LOCKED'
+							}), { status: 409, headers: corsHeaders });
+						}
+					}
+
 					const history = await getMessages(env, interviewId);
-					const formattedHistory = history
-						.filter((msg: any) => msg.speaker !== 'system')
-						.map((msg: any) => ({
-							role: msg.speaker,
-							content: msg.cleaned_transcript
-						}));
+					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
 					
-					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory }), {
+					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState }),
+					});
+
+					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
 						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 					});
 				}
@@ -645,7 +707,6 @@ export default {
 				// Otherwise, Initialize Pending Session
 				const dynamicSystemPrompt = `${getSystemPrompt(info.interview_type, info.technical_format)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
 				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
-				
 				let cleanJson = aiResponseJson.trim();
 				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
@@ -654,20 +715,113 @@ export default {
 
 				const parsedStart = JSON.parse(cleanJson);
 				const greeting = parsedStart.spoken_response;
-				const initialState = parsedStart.new_state;
+				
+				const initialState = { ...(parsedStart.new_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({ status: 'active', started_at: new Date().toISOString(), engine_state: initialState }),
+					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
 				});
-
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
 				await insertMessage(env, interviewId, 'ai', greeting);
-
-				return new Response(JSON.stringify({ interviewId, status: 'started', greeting }), {
+				
+				return new Response(JSON.stringify({ interviewId, status: 'started', greeting, clientId, startedAt: nowIso }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
+			}
+
+			// ==========================================
+			// ROUTE: CREATE INTERVIEW & SEND EMAIL
+			// ==========================================
+			if (request.method === 'POST' && path === '/api/interviews/create') {
+				const authHeader = request.headers.get('Authorization');
+				if (!authHeader) return new Response(JSON.stringify({ error: 'Missing Authorization header' }), { status: 401, headers: corsHeaders });
+
+				const body = await request.json() as any;
+				
+				// 1. Insert into Supabase using the user's Auth token to respect RLS
+				const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
+					method: 'POST',
+					headers: { 
+						apikey: env.SUPABASE_ANON_KEY, 
+						Authorization: authHeader, 
+						'Content-Type': 'application/json',
+						'Prefer': 'return=representation'
+					},
+					body: JSON.stringify(body.interviewData),
+				});
+
+				if (!insertRes.ok) {
+					const errorData = await insertRes.text();
+					throw new Error(`Supabase Insert Failed: ${errorData}`);
+				}
+
+				const insertedData = await insertRes.json() as any[];
+				const interview = insertedData[0];
+				const interviewLink = `${body.origin}?id=${interview.id}`;
+
+				// 2. Send Beautiful Email via Resend
+				const emailHtml = `
+				<div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
+					<div style="background-color: #4f46e5; padding: 32px 24px; text-align: center;">
+						<h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600;">Interview Invitation</h1>
+					</div>
+					<div style="padding: 32px 24px; color: #374151;">
+						<p style="font-size: 16px; margin-top: 0;">Hello <strong>${interview.candidate_name}</strong>,</p>
+						<p style="font-size: 16px; line-height: 1.5;">You have been invited to complete a <strong>${interview.interview_type}</strong> assessment for the <strong>${interview.position}</strong> role at Albiorix Tech.</p>
+						
+						<table style="width: 100%; margin: 24px 0; border-collapse: collapse;">
+							<tr>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280; width: 40%;">Scheduled Time</td>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${body.displayTime}</td>
+							</tr>
+							<tr>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280;">Duration</td>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${interview.duration} minutes</td>
+							</tr>
+						</table>
+
+						<div style="background-color: #f9fafb; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 24px; text-align: center; margin: 32px 0;">
+							<p style="margin: 0 0 8px 0; font-size: 14px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em;">Your Access PIN</p>
+							<div style="font-family: monospace; font-size: 36px; font-weight: 700; color: #4f46e5; letter-spacing: 0.15em;">${interview.otp}</div>
+							<p style="margin: 16px 0 0 0; font-size: 14px; color: #6b7280;">You will need this PIN to verify your identity.</p>
+						</div>
+
+						<div style="text-align: center; margin: 32px 0;">
+							<a href="${interviewLink}" style="background-color: #4f46e5; color: #ffffff; text-decoration: none; padding: 16px 32px; border-radius: 8px; font-weight: 600; font-size: 16px; display: inline-block;">Start Assessment</a>
+						</div>
+
+						<div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 16px; margin-bottom: 24px;">
+							<p style="margin: 0; font-size: 14px; color: #991b1b;"><strong>Important:</strong> Please ensure you are on a desktop or laptop computer with a working microphone in a quiet environment. Mobile devices are not supported.</p>
+						</div>
+						
+						<p style="font-size: 16px; margin-bottom: 0;">Best of luck,<br/><strong>The Hiring Team</strong></p>
+					</div>
+				</div>
+				`;
+
+				const resendRes = await fetch('https://api.resend.com/emails', {
+					method: 'POST',
+					headers: {
+						'Authorization': `Bearer ${env.RESEND_API_KEY}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({
+						from: 'onboarding@resend.dev',
+						to: [interview.candidate_email],
+						subject: `Interview Invitation: ${interview.position}`,
+						html: emailHtml
+					})
+				});
+
+				if (!resendRes.ok) {
+					const resendErr = await resendRes.text();
+					console.error("Resend Error:", resendErr);
+					return new Response(JSON.stringify({ interview, emailSent: false, error: 'Email failed to send' }), { headers: corsHeaders });
+				}
+
+				return new Response(JSON.stringify({ interview, emailSent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 			}
 
 			// ==========================================
@@ -676,9 +830,20 @@ export default {
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
-				const { transcript, audioBase64 } = (await request.json()) as { transcript: string, audioBase64?: string };
-
+				const { transcript, audioBase64, clientId } = (await request.json()) as any;
 				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
+
+				// Fetch current state early to verify the lock
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				const currentState = intData[0]?.engine_state || {};
+				
+				// THE SESSION LOCK CHECK
+				if (currentState.session_client_id && currentState.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
 
 				let audioUrl = null;
 				if (audioBase64) {
@@ -698,11 +863,6 @@ export default {
 				}
 
 				const history = await getMessages(env, interviewId);
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-				const currentState = intData[0]?.engine_state || {};
 				const position = intData[0]?.position || "Software Engineer";
 				const interviewType = intData[0]?.interview_type || "Technical";
 				const technicalFormat = intData[0]?.technical_format || "Mix";
@@ -755,7 +915,7 @@ export default {
 					cleanJson = cleanJson.trim();
 					const parsed = JSON.parse(cleanJson);
 					aiSpoken = parsed.spoken_response || aiSpoken;
-					newState = parsed.new_state || currentState;
+					newState = { ...(parsed.new_state || currentState), session_client_id: currentState.session_client_id };
 
 					// Bypass AI cleaning and use the raw AssemblyAI transcript directly
 					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
@@ -784,7 +944,17 @@ export default {
 			const codeMatch = path.match(/^\/api\/code\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && codeMatch) {
 				const interviewId = codeMatch[1];
-				const { language, code, output } = await request.json() as any;
+				const { language, code, output, clientId } = await request.json() as any;
+				
+				// Verify Lock
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				if (intData[0]?.engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
+
 				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
 					method: 'POST',
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
@@ -1102,6 +1272,7 @@ import type { TranscriptMsg } from "../services/api";
 interface InterviewState {
   status: "idle" | "active" | "completed";
   interviewId: string | null;
+  clientId: string | null;
   history: TranscriptMsg[];
   duration: number;
   startedAt: number | null;
@@ -1137,6 +1308,7 @@ interface InterviewState {
 export const useInterviewStore = create<InterviewState>((set, get) => ({
   status: "idle",
   interviewId: null,
+  clientId: null,
   history: [],
   duration: 15,
   startedAt: null,
@@ -1156,36 +1328,37 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       const data = await api.startInterview(targetInterviewId);
       
       if (data.status === 'resumed') {
-        // If resuming, skip greeting and load full history
         set({
           status: "active",
           interviewId: data.interviewId,
+          clientId: data.clientId,
           history: data.history,
           isAiThinking: false,
           duration: duration || 15,
-          startedAt: Date.now(),
+          startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       } else {
-        // Fresh start
         set({
           status: "active",
           interviewId: data.interviewId,
+          clientId: data.clientId,
           history: [{ role: "ai", content: data.greeting }],
           isAiThinking: false,
           duration: duration || 15,
-          startedAt: Date.now(),
+          startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       }
     } catch (error: any) {
-      set({
-        error: error.message || "Failed to start session",
-        isAiThinking: false,
-      });
+      if (error.message.includes('SESSION_LOCKED')) {
+        set({ error: error.message, isAiThinking: false, status: "idle" });
+      } else {
+        set({ error: error.message || "Failed to start session", isAiThinking: false });
+      }
     }
   },
 
   submitCandidateAnswer: async (text: string, audioBase64?: string) => {
-    const { interviewId, history } = get();
+    const { interviewId, history, clientId } = get();
     if (!interviewId) return;
 
     set({
@@ -1193,17 +1366,27 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       isAiThinking: true,
       error: null,
     });
+    
     try {
-      const { response } = await api.sendChat(interviewId, text, audioBase64);
+      const { response } = await api.sendChat(interviewId, text, audioBase64, clientId || undefined);
+      
       set((state) => ({
         history: [...state.history, { role: "ai", content: response }],
         isAiThinking: false,
       }));
     } catch (error: any) {
-      set({
-        error: error.message || "Failed to get AI response",
-        isAiThinking: false,
-      });
+      if (error.message === 'SESSION_CONFLICT') {
+        set({
+          error: "Session paused: This assessment is active on another device or tab.",
+          isAiThinking: false,
+          status: "idle" // This forces the active screen to unmount
+        });
+      } else {
+        set({
+          error: error.message || "Failed to get AI response",
+          isAiThinking: false,
+        });
+      }
     }
   },
 
@@ -1214,18 +1397,20 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
 
   submitCode: async (code: string, output: string) => {
     set({ isCodingMode: false });
-    const { interviewId } = get();
+    const { interviewId, clientId } = get();
 
-    // 1. Save strictly to the database for Recruiter Review
     if (interviewId) {
       fetch(`${import.meta.env.VITE_BACKEND_URL}/api/code/${interviewId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ language: 'javascript', code, output })
+        body: JSON.stringify({ language: 'javascript', code, output, clientId })
+      }).then(async (res) => {
+          if (res.status === 409) {
+             set({ error: "Session paused: This assessment is active on another device or tab.", status: "idle" });
+          }
       }).catch(console.error);
     }
 
-    // 2. Pass as conversational context to the AI
     const codeSubmissionMessage = `I have completed the code. Here is my submission:\n\nCode:\n${code}\n\nExecution Output:\n${output}`;
     get().submitCandidateAnswer(codeSubmissionMessage);
   },
@@ -1275,6 +1460,7 @@ import { useInterviewStore } from "./store/useInterviewStore";
 import { useAuthStore } from "./store/useAuthStore";
 import { useSpeech } from "./hooks/useSpeech";
 import { supabase } from "./lib/supabase";
+import { api } from "./services/api";
 import {
   Mic,
   MicOff,
@@ -1311,7 +1497,7 @@ export default function App() {
 
   const view = targetId ? "candidate" : "dashboard";
   const { user, loading: authLoading, checkUser, signOut } = useAuthStore();
-  const { isOffline, showCheatWarning, tabViolations } = useInterviewStability(
+  const { isOffline, showCheatWarning, tabViolations, isDuplicateTab } = useInterviewStability(
     status === "active",
   );
 
@@ -1392,7 +1578,7 @@ export default function App() {
           )
         ) : (
           <div className="flex flex-col items-center justify-center flex-1 w-full mt-[-60px]">
-            {status === "idle" && <WelcomeScreen targetId={targetId} />}
+            {status === "idle" && <WelcomeScreen targetId={targetId} isDuplicateTab={isDuplicateTab} />}
             {status === "active" && <ActiveInterviewScreen />}
             {status === "completed" && <ReportScreen />}
           </div>
@@ -1405,7 +1591,7 @@ export default function App() {
 // ==========================================
 // SCREEN 1: Welcome & Verification Screen
 // ==========================================
-function WelcomeScreen({ targetId }: { targetId: string | null }) {
+function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, isDuplicateTab?: boolean }) {
   const { startSession, isAiThinking } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
@@ -1708,10 +1894,18 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
             </span>
           </label>
         )}
+        {isDuplicateTab && interviewStatus !== 'active' && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-xl flex items-start space-x-3 mb-6 text-left max-w-md animate-fade-in">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span className="text-sm font-medium">
+              This interview is already open in another tab. Please close this tab to prevent conflicts.
+            </span>
+          </div>
+        )}
         
         <button
           onClick={() => startSession(targetId || undefined, interviewData?.duration)}
-          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile}
+          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
@@ -1752,6 +1946,37 @@ function ActiveInterviewScreen() {
   } = useInterviewStore();
   const { speak, isListening, cancelSpeech } = useSpeech();
   const lastSpokenIndex = useRef(-1);
+
+  // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
+  useEffect(() => {
+    const currentInterviewId = useInterviewStore.getState().interviewId;
+    const currentClientId = useInterviewStore.getState().clientId;
+
+    if (!currentInterviewId || !currentClientId) return;
+
+    // 1. Start the 10-second heartbeat pulse
+    const pulse = () => api.sendHeartbeat(currentInterviewId, currentClientId);
+    pulse(); // Initial pulse
+    const heartbeatInterval = setInterval(pulse, 10000);
+
+    // 2. The Guaranteed Goodbye using keepalive (Bypasses CORS issues)
+    const handleUnload = () => {
+      api.releaseLock(currentInterviewId, currentClientId);
+    };
+    
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      cancelSpeech();
+      clearInterval(heartbeatInterval);
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+      
+      // Standard cleanup
+      api.releaseLock(currentInterviewId, currentClientId);
+    };
+  }, [cancelSpeech]);
 
   // --- Timer Logic ---
   const [timeLeft, setTimeLeft] = useState(duration * 60);
@@ -2031,14 +2256,22 @@ export const api = {
   async sendChat(
     interviewId: string,
     transcript: string,
-    audioBase64?: string
+    audioBase64?: string,
+    clientId?: string
   ): Promise<{ response: string }> {
     const res = await fetch(`${BACKEND_URL}/api/chat/${interviewId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transcript, audioBase64 }),
+      body: JSON.stringify({ transcript, audioBase64, clientId }),
     });
-    if (!res.ok) throw new Error("Failed to send chat");
+    
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      if (res.status === 409 || errorData.type === 'SESSION_CONFLICT') {
+        throw new Error('SESSION_CONFLICT');
+      }
+      throw new Error(errorData.error || "Failed to send chat");
+    }
     return res.json();
   },
 
@@ -2052,6 +2285,24 @@ export const api = {
     if (!res.ok) throw new Error("Failed to end interview");
     return res.json();
   },
+
+  sendHeartbeat: async (interviewId: string, clientId: string) => {
+    return fetch(`${BACKEND_URL}/api/heartbeat/${interviewId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId }),
+      keepalive: true
+    }).catch(() => {});
+  },
+
+  releaseLock: async (interviewId: string, clientId: string) => {
+    return fetch(`${BACKEND_URL}/api/release/${interviewId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId }),
+      keepalive: true
+    }).catch(() => {});
+  }
 };
 
 
@@ -2093,7 +2344,8 @@ export const useSpeech = () => {
 
   const startListening = useCallback(async () => {
     try {
-      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream`);
+      const { interviewId, clientId } = useInterviewStore.getState();
+      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
       wsRef.current = ws;
 
       ws.onopen = async () => {
@@ -2177,8 +2429,14 @@ export const useSpeech = () => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
-            // Server commanded submission. Save text and stop listening to trigger audio conversion.
             pendingTextRef.current = data.text;
+            stopListening();
+          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
+            useInterviewStore.setState({ 
+              error: "Session paused: This assessment was opened on another device.",
+              status: "idle",
+              isAiThinking: false 
+            });
             stopListening();
           }
         } catch (e) {
@@ -2228,42 +2486,56 @@ export function useInterviewStability(isInterviewActive: boolean) {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [tabViolations, setTabViolations] = useState(0);
   const [showCheatWarning, setShowCheatWarning] = useState(false);
+  const [isDuplicateTab, setIsDuplicateTab] = useState(false);
 
-  // Network Status Monitor
+  // 1. Network Status Monitor
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
-
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
-  // Tab Visibility (Anti-Cheat) Monitor
+  // 2. Tab Visibility (Anti-Cheat) Monitor
   useEffect(() => {
     if (!isInterviewActive) return;
-
     const handleVisibilityChange = () => {
       if (document.hidden) {
         setTabViolations((prev) => prev + 1);
         setShowCheatWarning(true);
-        
-        // Auto-hide the warning after 5 seconds
-        setTimeout(() => {
-          setShowCheatWarning(false);
-        }, 5000);
+        setTimeout(() => setShowCheatWarning(false), 5000);
       }
     };
-
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [isInterviewActive]);
 
-  return { isOffline, tabViolations, showCheatWarning };
+  // 3. Cross-Tab Duplicate Monitor (BroadcastChannel)
+  useEffect(() => {
+    const channel = new BroadcastChannel('interview_sync_lock');
+
+    if (isInterviewActive) {
+      channel.postMessage('I_AM_ACTIVE');
+    } else {
+      channel.postMessage('WHO_IS_ACTIVE');
+    }
+
+    channel.onmessage = (event) => {
+      if (event.data === 'I_AM_ACTIVE' && !isInterviewActive) {
+        setIsDuplicateTab(true);
+      } else if (event.data === 'WHO_IS_ACTIVE' && isInterviewActive) {
+        channel.postMessage('I_AM_ACTIVE');
+      }
+    };
+
+    return () => channel.close();
+  }, [isInterviewActive]);
+
+  return { isOffline, tabViolations, showCheatWarning, isDuplicateTab };
 }
 
 
@@ -2594,19 +2866,73 @@ export function Dashboard() {
         .from("interviews")
         .select("*, interview_evaluations(overall_score)")
         .order("created_at", { ascending: false });
+
       if (error) throw error;
+
+      // ==========================================
+      // THE ZOMBIE SWEEPER (PATCHED LOGIC)
+      // ==========================================
+      if (data && data.length > 0) {
+        const now = Date.now();
+        const zombieIds: string[] = [];
+
+        data.forEach((interview) => {
+          if (interview.status === "active") {
+            const lastHb = interview.engine_state?.last_heartbeat;
+            
+            // CONDITION 1: The heartbeat is entirely missing (null), meaning the lock was dropped but status didn't update
+            if (!lastHb) {
+              zombieIds.push(interview.id);
+            } 
+            // CONDITION 2: The heartbeat exists but is older than 60 seconds (Browser crashed offline)
+            else {
+              const lastHbTime = new Date(lastHb).getTime();
+              if (now - lastHbTime > 60000) {
+                zombieIds.push(interview.id);
+              }
+            }
+          }
+        });
+
+        if (zombieIds.length > 0) {
+          // Mark as 'abandoned'
+          await supabase
+            .from("interviews")
+            .update({ status: "abandoned" })
+            .in("id", zombieIds);
+
+          const { data: cleanData, error: cleanError } = await supabase
+            .from("interviews")
+            .select("*, interview_evaluations(overall_score)")
+            .order("created_at", { ascending: false });
+
+          if (!cleanError && cleanData) {
+            setInterviews(cleanData);
+            return;
+          }
+        }
+      }
+      // ==========================================
+
       setInterviews(data || []);
-    } catch (err) {
-      console.error("Failed to fetch interviews:", err);
-      setInterviews([]);
+    } catch (error) {
+      console.error("Error fetching interviews:", error);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (user) fetchInterviews();
-  }, [user]);
+    // Initial fetch
+    fetchInterviews();
+    
+    // Auto-poll every 15 seconds to run the Zombie Sweeper and keep the UI perfectly synced
+    const intervalId = setInterval(() => {
+      fetchInterviews();
+    }, 15000);
+
+    return () => clearInterval(intervalId);
+  }, []);
 
   const loadDetails = async (id: string) => {
     setLoading(true);
@@ -2694,6 +3020,10 @@ export function Dashboard() {
     try {
       const scheduledAtDate = new Date(`${inviteForm.date}T${inviteForm.time}`);
       const scheduledAt = scheduledAtDate.toISOString();
+      
+      // Calculate a beautiful local time string with the Timezone appended (e.g., "May 27, 2026, 12:55 PM (Asia/Kolkata)")
+      const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${userTimezone})`;
 
       // Calculate Expiration
       const expiresAtDate = new Date(scheduledAtDate);
@@ -2704,9 +3034,7 @@ export function Dashboard() {
 
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
-      const { data, error } = await supabase
-        .from("interviews")
-        .insert({
+      const interviewPayload = {
           created_by: user.id,
           candidate_name: inviteForm.candidate_name,
           candidate_email: inviteForm.candidate_email,
@@ -2719,22 +3047,44 @@ export function Dashboard() {
           expires_at: expiresAt,
           status: "pending",
           otp: newOtp,
+      };
+
+      // Get the current Supabase session token to securely authenticate the backend request
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("Authentication token missing. Please sign in again.");
+
+      const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          interviewData: interviewPayload,
+          origin: window.location.origin,
+          displayTime: displayTime
         })
-        .select()
-        .single();
+      });
 
-      if (error) throw error;
+      const responseData = await res.json();
 
-      if (data && data.id) {
-        const link = `${window.location.origin}?id=${data.id}`;
-        setGeneratedLink(link);
-        setGeneratedOtp(newOtp);
-        fetchInterviews();
+      if (!res.ok) {
+        throw new Error(responseData.error || "Failed to create interview");
+      }
+
+      const link = `${window.location.origin}?id=${responseData.interview.id}`;
+      setGeneratedLink(link);
+      setGeneratedOtp(newOtp);
+      fetchInterviews();
+      
+      if (!responseData.emailSent) {
+        alert("The interview was created, but the email failed to send. Check backend logs.");
       }
     } catch (err: any) {
       alert("Error generating link: " + err.message);
+    } finally {
+      setIsCreating(false);
     }
-    setIsCreating(false);
   };
 
   const copyToClipboard = () => {
@@ -3601,9 +3951,10 @@ export function Dashboard() {
                         displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
                         displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
                         displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
+                        displayStatus === "abandoned" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
                         "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                       }`}>
-                        {displayStatus}
+                        {displayStatus === "abandoned" ? "Disconnected" : displayStatus}
                       </span>
                     );
                   })()}

@@ -20,6 +20,7 @@ import {
   X,
   XCircle,
   Lock,
+  Info,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
@@ -89,19 +90,81 @@ export function Dashboard() {
         .from("interviews")
         .select("*, interview_evaluations(overall_score)")
         .order("created_at", { ascending: false });
+
       if (error) throw error;
+
+      // ==========================================
+      // THE ZOMBIE SWEEPER (ENHANCED & PATCHED)
+      // ==========================================
+      if (data && data.length > 0) {
+        const now = Date.now();
+        const incompleteIds: string[] = [];
+        const partialIds: string[] = [];
+
+        data.forEach((interview) => {
+          if (interview.status === "active" || interview.status === "incomplete") {
+            const lastHb = interview.engine_state?.last_heartbeat;
+            
+            if (!lastHb) {
+              if (interview.status === "active") incompleteIds.push(interview.id);
+            } else {
+              const lastHbTime = new Date(lastHb).getTime();
+              const diff = now - lastHbTime;
+              
+              // If disconnected for > 15 mins (900000 ms), mark partially_completed
+              if (diff > 900000 && interview.status !== "partially_completed") {
+                partialIds.push(interview.id);
+              } 
+              // If disconnected for > 90 secs (increased for browser throttling), mark incomplete
+              else if (diff > 90000 && diff <= 900000 && interview.status === "active") {
+                incompleteIds.push(interview.id);
+              }
+            }
+          }
+        });
+
+        if (incompleteIds.length > 0 || partialIds.length > 0) {
+          if (incompleteIds.length > 0) {
+            await supabase.from("interviews").update({ status: "incomplete" }).in("id", incompleteIds);
+          }
+          if (partialIds.length > 0) {
+            await supabase.from("interviews").update({ status: "partially_completed" }).in("id", partialIds);
+          }
+          
+          const { data: cleanData, error: cleanError } = await supabase
+            .from("interviews")
+            .select("*, interview_evaluations(overall_score)")
+            .order("created_at", { ascending: false });
+            
+          if (!cleanError && cleanData) {
+            setInterviews(cleanData);
+            return;
+          }
+        }
+      }
+      
+      // CRITICAL FIX: Ensure state updates if no zombies were found
       setInterviews(data || []);
-    } catch (err) {
-      console.error("Failed to fetch interviews:", err);
-      setInterviews([]);
+      // ==========================================
+
+    } catch (error) {
+      console.error("Error fetching interviews:", error);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (user) fetchInterviews();
-  }, [user]);
+    // Initial fetch
+    fetchInterviews();
+    
+    // Auto-poll every 15 seconds to run the Zombie Sweeper and keep the UI perfectly synced
+    const intervalId = setInterval(() => {
+      fetchInterviews();
+    }, 15000);
+
+    return () => clearInterval(intervalId);
+  }, []);
 
   const loadDetails = async (id: string) => {
     setLoading(true);
@@ -815,7 +878,7 @@ export function Dashboard() {
                     <span className="text-zinc-200 font-medium">{new Date(interview.expires_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
                   </div>
                 )}
-                {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
+                {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
                   <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
                     <span className="text-zinc-500">Candidate Access PIN</span>
                     <span className="text-amber-400 font-mono font-bold tracking-widest text-base">{interview.otp}</span>
@@ -823,7 +886,7 @@ export function Dashboard() {
                 )}
               </div>
 
-              {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
+              {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
                 <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
                   <button
                     onClick={(e) => copyExistingLink(e, interview.id)}
@@ -1081,8 +1144,25 @@ export function Dashboard() {
               <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
                 Candidate
               </th>
-              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
-                Status
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider relative group cursor-help">
+                <div className="flex items-center space-x-1.5">
+                  <span>Status</span>
+                  <Info className="w-3.5 h-3.5 opacity-60 hover:opacity-100 transition-opacity" />
+                  
+                  {/* Tooltip Legend */}
+                  <div className="absolute left-0 top-full mt-2 w-64 bg-zinc-900 border border-white/10 rounded-xl p-4 shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                      <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">Status Guide</h4>
+                      <ul className="space-y-2 text-xs text-zinc-400 normal-case">
+                          <li><strong className="text-blue-400 font-semibold">Active:</strong> Candidate is online.</li>
+                          <li><strong className="text-orange-400 font-semibold">Incomplete:</strong> Candidate disconnected. (5-min rejoin window).</li>
+                          <li><strong className="text-indigo-400 font-semibold">Partially Completed:</strong> Session abandoned. Window expired.</li>
+                          <li><strong className="text-emerald-400 font-semibold">Completed:</strong> Finished successfully.</li>
+                          <li><strong className="text-amber-400 font-semibold">Pending:</strong> Waiting for candidate.</li>
+                          <li><strong className="text-red-400 font-semibold">Cancelled:</strong> Terminated by recruiter.</li>
+                          <li><strong className="text-zinc-400 font-semibold">Expired:</strong> Time window elapsed.</li>
+                      </ul>
+                  </div>
+                </div>
               </th>
               <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
                 Type
@@ -1114,15 +1194,20 @@ export function Dashboard() {
                   {(() => {
                     const isExpired = int.status === "pending" && int.expires_at && new Date() > new Date(int.expires_at);
                     const displayStatus = isExpired ? "expired" : int.status;
+                    
+                    const formatStatus = (s: string) => s === 'partially_completed' ? 'Partially Completed' : s;
+
                     return (
-                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium ${
+                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
                         displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : 
                         displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
                         displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
                         displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
+                        displayStatus === "partially_completed" ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                        displayStatus === "incomplete" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
                         "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                       }`}>
-                        {displayStatus}
+                        {formatStatus(displayStatus)}
                       </span>
                     );
                   })()}
@@ -1137,7 +1222,7 @@ export function Dashboard() {
                 </td>
                 <td className="p-5 text-right">
                   <div className="flex items-center justify-end space-x-3">
-                    {int.status === "pending" && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
+                    {['pending', 'active', 'incomplete'].includes(int.status) && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
                       <button
                         onClick={(e) => copyExistingLink(e, int.id)}
                         title="Copy Invite Link"
