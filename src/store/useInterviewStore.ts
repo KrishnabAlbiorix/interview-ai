@@ -9,6 +9,7 @@ import type { TranscriptMsg } from "../services/api";
 interface InterviewState {
   status: "idle" | "active" | "completed";
   interviewId: string | null;
+  clientId: string | null;
   history: TranscriptMsg[];
   duration: number;
   startedAt: number | null;
@@ -44,6 +45,7 @@ interface InterviewState {
 export const useInterviewStore = create<InterviewState>((set, get) => ({
   status: "idle",
   interviewId: null,
+  clientId: null,
   history: [],
   duration: 15,
   startedAt: null,
@@ -63,36 +65,37 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       const data = await api.startInterview(targetInterviewId);
       
       if (data.status === 'resumed') {
-        // If resuming, skip greeting and load full history
         set({
           status: "active",
           interviewId: data.interviewId,
+          clientId: data.clientId,
           history: data.history,
           isAiThinking: false,
           duration: duration || 15,
-          startedAt: Date.now(),
+          startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       } else {
-        // Fresh start
         set({
           status: "active",
           interviewId: data.interviewId,
+          clientId: data.clientId,
           history: [{ role: "ai", content: data.greeting }],
           isAiThinking: false,
           duration: duration || 15,
-          startedAt: Date.now(),
+          startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       }
     } catch (error: any) {
-      set({
-        error: error.message || "Failed to start session",
-        isAiThinking: false,
-      });
+      if (error.message.includes('SESSION_LOCKED')) {
+        set({ error: error.message, isAiThinking: false, status: "idle" });
+      } else {
+        set({ error: error.message || "Failed to start session", isAiThinking: false });
+      }
     }
   },
 
   submitCandidateAnswer: async (text: string, audioBase64?: string) => {
-    const { interviewId, history } = get();
+    const { interviewId, history, clientId } = get();
     if (!interviewId) return;
 
     set({
@@ -100,17 +103,27 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       isAiThinking: true,
       error: null,
     });
+    
     try {
-      const { response } = await api.sendChat(interviewId, text, audioBase64);
+      const { response } = await api.sendChat(interviewId, text, audioBase64, clientId || undefined);
+      
       set((state) => ({
         history: [...state.history, { role: "ai", content: response }],
         isAiThinking: false,
       }));
     } catch (error: any) {
-      set({
-        error: error.message || "Failed to get AI response",
-        isAiThinking: false,
-      });
+      if (error.message === 'SESSION_CONFLICT') {
+        set({
+          error: "Session paused: This assessment is active on another device or tab.",
+          isAiThinking: false,
+          status: "idle" // This forces the active screen to unmount
+        });
+      } else {
+        set({
+          error: error.message || "Failed to get AI response",
+          isAiThinking: false,
+        });
+      }
     }
   },
 
@@ -121,18 +134,20 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
 
   submitCode: async (code: string, output: string) => {
     set({ isCodingMode: false });
-    const { interviewId } = get();
+    const { interviewId, clientId } = get();
 
-    // 1. Save strictly to the database for Recruiter Review
     if (interviewId) {
       fetch(`${import.meta.env.VITE_BACKEND_URL}/api/code/${interviewId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ language: 'javascript', code, output })
+        body: JSON.stringify({ language: 'javascript', code, output, clientId })
+      }).then(async (res) => {
+          if (res.status === 409) {
+             set({ error: "Session paused: This assessment is active on another device or tab.", status: "idle" });
+          }
       }).catch(console.error);
     }
 
-    // 2. Pass as conversational context to the AI
     const codeSubmissionMessage = `I have completed the code. Here is my submission:\n\nCode:\n${code}\n\nExecution Output:\n${output}`;
     get().submitCandidateAnswer(codeSubmissionMessage);
   },

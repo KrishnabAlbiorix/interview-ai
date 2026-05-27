@@ -3,6 +3,7 @@ import { useInterviewStore } from "./store/useInterviewStore";
 import { useAuthStore } from "./store/useAuthStore";
 import { useSpeech } from "./hooks/useSpeech";
 import { supabase } from "./lib/supabase";
+import { api } from "./services/api";
 import {
   Mic,
   MicOff,
@@ -39,7 +40,7 @@ export default function App() {
 
   const view = targetId ? "candidate" : "dashboard";
   const { user, loading: authLoading, checkUser, signOut } = useAuthStore();
-  const { isOffline, showCheatWarning, tabViolations } = useInterviewStability(
+  const { isOffline, showCheatWarning, tabViolations, isDuplicateTab } = useInterviewStability(
     status === "active",
   );
 
@@ -120,7 +121,7 @@ export default function App() {
           )
         ) : (
           <div className="flex flex-col items-center justify-center flex-1 w-full mt-[-60px]">
-            {status === "idle" && <WelcomeScreen targetId={targetId} />}
+            {status === "idle" && <WelcomeScreen targetId={targetId} isDuplicateTab={isDuplicateTab} />}
             {status === "active" && <ActiveInterviewScreen />}
             {status === "completed" && <ReportScreen />}
           </div>
@@ -133,7 +134,7 @@ export default function App() {
 // ==========================================
 // SCREEN 1: Welcome & Verification Screen
 // ==========================================
-function WelcomeScreen({ targetId }: { targetId: string | null }) {
+function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, isDuplicateTab?: boolean }) {
   const { startSession, isAiThinking } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
@@ -436,10 +437,18 @@ function WelcomeScreen({ targetId }: { targetId: string | null }) {
             </span>
           </label>
         )}
+        {isDuplicateTab && interviewStatus !== 'active' && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-xl flex items-start space-x-3 mb-6 text-left max-w-md animate-fade-in">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span className="text-sm font-medium">
+              This interview is already open in another tab. Please close this tab to prevent conflicts.
+            </span>
+          </div>
+        )}
         
         <button
           onClick={() => startSession(targetId || undefined, interviewData?.duration)}
-          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile}
+          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
@@ -480,6 +489,33 @@ function ActiveInterviewScreen() {
   } = useInterviewStore();
   const { speak, isListening, cancelSpeech } = useSpeech();
   const lastSpokenIndex = useRef(-1);
+
+  // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
+  useEffect(() => {
+    const currentInterviewId = useInterviewStore.getState().interviewId;
+    const currentClientId = useInterviewStore.getState().clientId;
+
+    if (!currentInterviewId || !currentClientId) return;
+
+    // 1. Start the 10-second heartbeat pulse
+    const pulse = () => api.sendHeartbeat(currentInterviewId, currentClientId);
+    pulse(); // Initial pulse
+    const heartbeatInterval = setInterval(pulse, 10000);
+
+    // 2. Release lock cleanly if they close the browser tab
+    const handleUnload = () => {
+      api.releaseLock(currentInterviewId, currentClientId);
+    };
+    window.addEventListener('beforeunload', handleUnload);
+
+    return () => {
+      cancelSpeech();
+      clearInterval(heartbeatInterval);
+      window.removeEventListener('beforeunload', handleUnload);
+      // Release lock cleanly when component unmounts
+      api.releaseLock(currentInterviewId, currentClientId);
+    };
+  }, [cancelSpeech]);
 
   // --- Timer Logic ---
   const [timeLeft, setTimeLeft] = useState(duration * 60);

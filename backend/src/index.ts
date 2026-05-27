@@ -3,6 +3,7 @@ export interface Env {
 	SUPABASE_ANON_KEY: string;
 	OPENAI_API_KEY: string;
 	ASSEMBLYAI_API_KEY: string;
+	RESEND_API_KEY: string;
 }
 
 function getSystemPrompt(interviewType: string, technicalFormat: string) {
@@ -86,6 +87,9 @@ export default {
 			if (request.method === 'GET' && path === '/api/stream') {
 				const upgradeHeader = request.headers.get('Upgrade');
 				if (!upgradeHeader || upgradeHeader !== 'websocket') return new Response('Expected Upgrade: websocket', { status: 426 });
+				
+				const interviewId = url.searchParams.get('interviewId');
+				const clientId = url.searchParams.get('clientId');
 
 				const tokenRes = await fetch('https://streaming.assemblyai.com/v3/token?expires_in_seconds=600', {
 					headers: { 'Authorization': env.ASSEMBLYAI_API_KEY }
@@ -98,7 +102,6 @@ export default {
 
 				const aaiUrl = `wss://streaming.assemblyai.com/v3/ws?token=${token}&speech_model=universal-streaming-english&sample_rate=16000&format_turns=true&end_utterance_silence_threshold=500`;
 				const aaiWs = new WebSocket(aaiUrl) as any;
-
 				let messageBuffer: any[] = [];
 				let isAaiReady = false;
 				
@@ -118,13 +121,27 @@ export default {
 				};
 
 				serverWs.addEventListener('message', (event) => {
-					// Intercept client-side pings to keep the Cloudflare connection alive
+					// Intercept client-side pings to verify database lock
 					if (typeof event.data === 'string') {
 						try {
 							const parsed = JSON.parse(event.data);
 							if (parsed.type === 'ping') {
-								serverWs.send(JSON.stringify({ type: 'pong' }));
-								return; // Do NOT forward to AssemblyAI (it would break their parser)
+								if (interviewId && clientId) {
+									fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+										headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+									}).then(res => res.json()).then((data: any) => {
+										// If the lock has been taken by another client, SEVER THE CONNECTION
+										if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
+											serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'KillSession' }));
+											cleanup();
+										} else {
+											serverWs.send(JSON.stringify({ type: 'pong' }));
+										}
+									}).catch(() => serverWs.send(JSON.stringify({ type: 'pong' })));
+								} else {
+									serverWs.send(JSON.stringify({ type: 'pong' }));
+								}
+								return; // Do NOT forward ping to AssemblyAI
 							}
 						} catch (e) {
 							// Not JSON, continue to normal handling
@@ -171,56 +188,94 @@ export default {
 			}
 
 			// ==========================================
-			// ROUTE: START INTERVIEW (UPDATED WITH STRICT SECURITY)
+			// ROUTE: HEARTBEAT & RELEASE LOCK
+			// ==========================================
+			const hbMatch = path.match(/^\/api\/heartbeat\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && hbMatch) {
+				const interviewId = hbMatch[1];
+				const { clientId } = await request.json().catch(()=>({})) as any;
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+				});
+				const intData = await intRes.json() as any[];
+				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
+					const newState = { ...intData[0].engine_state, last_heartbeat: new Date().toISOString() };
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState })
+					});
+				}
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
+			}
+
+			const relMatch = path.match(/^\/api\/release\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && relMatch) {
+				const interviewId = relMatch[1];
+				const { clientId } = await request.json().catch(()=>({})) as any;
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+				});
+				const intData = await intRes.json() as any[];
+				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
+					const newState = { ...intData[0].engine_state, last_heartbeat: null };
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState })
+					});
+				}
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
+			}
+
+			// ==========================================
+			// ROUTE: START INTERVIEW (STRICT LOCK ENFORCED)
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
 				const body = await request.json().catch(() => ({})) as any;
 				const interviewId = body.interviewId;
 				
-				if (!interviewId) throw new Error("Anonymous sessions are disabled in Phase 2.");
-
+				if (!interviewId) throw new Error("Anonymous sessions are disabled.");
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
-				
 				if (!intData || intData.length === 0) throw new Error("Interview not found");
 				const info = intData[0];
-
-				// STRICT CHECK 1: Already Completed
+				
 				if (info.status === 'completed') {
 					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
 				}
 
-				// STRICT CHECK 2: Schedule Lockout Enforcement
-				if (info.status === 'pending' && info.scheduled_at) {
-					const scheduledTime = new Date(info.scheduled_at).getTime();
-					const now = new Date().getTime();
-					if (scheduledTime - now > 5 * 60 * 1000) { // Block if more than 5 mins away
-						return new Response(JSON.stringify({ error: "Interview window is not yet open." }), { status: 403, headers: corsHeaders });
-					}
-				}
+				const clientId = crypto.randomUUID();
+				const nowIso = new Date().toISOString();
 
-				// STRICT CHECK 2.5: Expiration Lockout Enforcement
-				if (info.expires_at && info.status === 'pending') {
-					const expiryTime = new Date(info.expires_at).getTime();
-					const now = new Date().getTime();
-					if (now > expiryTime) {
-						return new Response(JSON.stringify({ error: "This interview link has expired." }), { status: 403, headers: corsHeaders });
-					}
-				}
-
-				// STRICT CHECK 3: Resume Active Session
+				// STRICT CHECK: ACTIVE SESSION LOCK
 				if (info.status === 'active') {
+					const lastHeartbeatStr = info.engine_state?.last_heartbeat;
+					if (lastHeartbeatStr) {
+						const lastHeartbeat = new Date(lastHeartbeatStr).getTime();
+						const now = new Date().getTime();
+						// If the last heartbeat was less than 15 seconds ago, BLOCK access entirely.
+						if (now - lastHeartbeat < 15000) {
+							return new Response(JSON.stringify({ 
+								error: "This session is currently active on another device or tab. Please close it there, wait 15 seconds, and try again.",
+								type: 'SESSION_LOCKED'
+							}), { status: 409, headers: corsHeaders });
+						}
+					}
+
 					const history = await getMessages(env, interviewId);
-					const formattedHistory = history
-						.filter((msg: any) => msg.speaker !== 'system')
-						.map((msg: any) => ({
-							role: msg.speaker,
-							content: msg.cleaned_transcript
-						}));
+					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
 					
-					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory }), {
+					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
+					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+						method: 'PATCH',
+						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ engine_state: newState }),
+					});
+
+					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
 						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 					});
 				}
@@ -228,7 +283,6 @@ export default {
 				// Otherwise, Initialize Pending Session
 				const dynamicSystemPrompt = `${getSystemPrompt(info.interview_type, info.technical_format)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
 				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
-				
 				let cleanJson = aiResponseJson.trim();
 				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
@@ -237,20 +291,113 @@ export default {
 
 				const parsedStart = JSON.parse(cleanJson);
 				const greeting = parsedStart.spoken_response;
-				const initialState = parsedStart.new_state;
+				
+				const initialState = { ...(parsedStart.new_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({ status: 'active', started_at: new Date().toISOString(), engine_state: initialState }),
+					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
 				});
-
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
 				await insertMessage(env, interviewId, 'ai', greeting);
-
-				return new Response(JSON.stringify({ interviewId, status: 'started', greeting }), {
+				
+				return new Response(JSON.stringify({ interviewId, status: 'started', greeting, clientId, startedAt: nowIso }), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
+			}
+
+			// ==========================================
+			// ROUTE: CREATE INTERVIEW & SEND EMAIL
+			// ==========================================
+			if (request.method === 'POST' && path === '/api/interviews/create') {
+				const authHeader = request.headers.get('Authorization');
+				if (!authHeader) return new Response(JSON.stringify({ error: 'Missing Authorization header' }), { status: 401, headers: corsHeaders });
+
+				const body = await request.json() as any;
+				
+				// 1. Insert into Supabase using the user's Auth token to respect RLS
+				const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
+					method: 'POST',
+					headers: { 
+						apikey: env.SUPABASE_ANON_KEY, 
+						Authorization: authHeader, 
+						'Content-Type': 'application/json',
+						'Prefer': 'return=representation'
+					},
+					body: JSON.stringify(body.interviewData),
+				});
+
+				if (!insertRes.ok) {
+					const errorData = await insertRes.text();
+					throw new Error(`Supabase Insert Failed: ${errorData}`);
+				}
+
+				const insertedData = await insertRes.json() as any[];
+				const interview = insertedData[0];
+				const interviewLink = `${body.origin}?id=${interview.id}`;
+
+				// 2. Send Beautiful Email via Resend
+				const emailHtml = `
+				<div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
+					<div style="background-color: #4f46e5; padding: 32px 24px; text-align: center;">
+						<h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600;">Interview Invitation</h1>
+					</div>
+					<div style="padding: 32px 24px; color: #374151;">
+						<p style="font-size: 16px; margin-top: 0;">Hello <strong>${interview.candidate_name}</strong>,</p>
+						<p style="font-size: 16px; line-height: 1.5;">You have been invited to complete a <strong>${interview.interview_type}</strong> assessment for the <strong>${interview.position}</strong> role at Albiorix Tech.</p>
+						
+						<table style="width: 100%; margin: 24px 0; border-collapse: collapse;">
+							<tr>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280; width: 40%;">Scheduled Time</td>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${body.displayTime}</td>
+							</tr>
+							<tr>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280;">Duration</td>
+								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${interview.duration} minutes</td>
+							</tr>
+						</table>
+
+						<div style="background-color: #f9fafb; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 24px; text-align: center; margin: 32px 0;">
+							<p style="margin: 0 0 8px 0; font-size: 14px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em;">Your Access PIN</p>
+							<div style="font-family: monospace; font-size: 36px; font-weight: 700; color: #4f46e5; letter-spacing: 0.15em;">${interview.otp}</div>
+							<p style="margin: 16px 0 0 0; font-size: 14px; color: #6b7280;">You will need this PIN to verify your identity.</p>
+						</div>
+
+						<div style="text-align: center; margin: 32px 0;">
+							<a href="${interviewLink}" style="background-color: #4f46e5; color: #ffffff; text-decoration: none; padding: 16px 32px; border-radius: 8px; font-weight: 600; font-size: 16px; display: inline-block;">Start Assessment</a>
+						</div>
+
+						<div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 16px; margin-bottom: 24px;">
+							<p style="margin: 0; font-size: 14px; color: #991b1b;"><strong>Important:</strong> Please ensure you are on a desktop or laptop computer with a working microphone in a quiet environment. Mobile devices are not supported.</p>
+						</div>
+						
+						<p style="font-size: 16px; margin-bottom: 0;">Best of luck,<br/><strong>The Hiring Team</strong></p>
+					</div>
+				</div>
+				`;
+
+				const resendRes = await fetch('https://api.resend.com/emails', {
+					method: 'POST',
+					headers: {
+						'Authorization': `Bearer ${env.RESEND_API_KEY}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({
+						from: 'onboarding@resend.dev',
+						to: [interview.candidate_email],
+						subject: `Interview Invitation: ${interview.position}`,
+						html: emailHtml
+					})
+				});
+
+				if (!resendRes.ok) {
+					const resendErr = await resendRes.text();
+					console.error("Resend Error:", resendErr);
+					return new Response(JSON.stringify({ interview, emailSent: false, error: 'Email failed to send' }), { headers: corsHeaders });
+				}
+
+				return new Response(JSON.stringify({ interview, emailSent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 			}
 
 			// ==========================================
@@ -259,9 +406,20 @@ export default {
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
-				const { transcript, audioBase64 } = (await request.json()) as { transcript: string, audioBase64?: string };
-
+				const { transcript, audioBase64, clientId } = (await request.json()) as any;
 				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
+
+				// Fetch current state early to verify the lock
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				const currentState = intData[0]?.engine_state || {};
+				
+				// THE SESSION LOCK CHECK
+				if (currentState.session_client_id && currentState.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
 
 				let audioUrl = null;
 				if (audioBase64) {
@@ -281,11 +439,6 @@ export default {
 				}
 
 				const history = await getMessages(env, interviewId);
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-				const currentState = intData[0]?.engine_state || {};
 				const position = intData[0]?.position || "Software Engineer";
 				const interviewType = intData[0]?.interview_type || "Technical";
 				const technicalFormat = intData[0]?.technical_format || "Mix";
@@ -338,7 +491,7 @@ export default {
 					cleanJson = cleanJson.trim();
 					const parsed = JSON.parse(cleanJson);
 					aiSpoken = parsed.spoken_response || aiSpoken;
-					newState = parsed.new_state || currentState;
+					newState = { ...(parsed.new_state || currentState), session_client_id: currentState.session_client_id };
 
 					// Bypass AI cleaning and use the raw AssemblyAI transcript directly
 					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
@@ -367,7 +520,17 @@ export default {
 			const codeMatch = path.match(/^\/api\/code\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && codeMatch) {
 				const interviewId = codeMatch[1];
-				const { language, code, output } = await request.json() as any;
+				const { language, code, output, clientId } = await request.json() as any;
+				
+				// Verify Lock
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
+					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				if (intData[0]?.engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
+
 				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
 					method: 'POST',
 					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },

@@ -7,3 +7,5 @@ OPENAI_API_KEY="your_openai_api_key_here"
 
 # Get this from your AssemblyAI dashboard
 ASSEMBLYAI_API_KEY="your_assemblyai_api_key_here"
+
+RESEND_API_KEY="resend_api_key"

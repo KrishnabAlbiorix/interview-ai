@@ -189,6 +189,10 @@ export function Dashboard() {
     try {
       const scheduledAtDate = new Date(`${inviteForm.date}T${inviteForm.time}`);
       const scheduledAt = scheduledAtDate.toISOString();
+      
+      // Calculate a beautiful local time string with the Timezone appended (e.g., "May 27, 2026, 12:55 PM (Asia/Kolkata)")
+      const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${userTimezone})`;
 
       // Calculate Expiration
       const expiresAtDate = new Date(scheduledAtDate);
@@ -199,9 +203,7 @@ export function Dashboard() {
 
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
-      const { data, error } = await supabase
-        .from("interviews")
-        .insert({
+      const interviewPayload = {
           created_by: user.id,
           candidate_name: inviteForm.candidate_name,
           candidate_email: inviteForm.candidate_email,
@@ -214,22 +216,44 @@ export function Dashboard() {
           expires_at: expiresAt,
           status: "pending",
           otp: newOtp,
+      };
+
+      // Get the current Supabase session token to securely authenticate the backend request
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("Authentication token missing. Please sign in again.");
+
+      const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          interviewData: interviewPayload,
+          origin: window.location.origin,
+          displayTime: displayTime
         })
-        .select()
-        .single();
+      });
 
-      if (error) throw error;
+      const responseData = await res.json();
 
-      if (data && data.id) {
-        const link = `${window.location.origin}?id=${data.id}`;
-        setGeneratedLink(link);
-        setGeneratedOtp(newOtp);
-        fetchInterviews();
+      if (!res.ok) {
+        throw new Error(responseData.error || "Failed to create interview");
+      }
+
+      const link = `${window.location.origin}?id=${responseData.interview.id}`;
+      setGeneratedLink(link);
+      setGeneratedOtp(newOtp);
+      fetchInterviews();
+      
+      if (!responseData.emailSent) {
+        alert("The interview was created, but the email failed to send. Check backend logs.");
       }
     } catch (err: any) {
       alert("Error generating link: " + err.message);
+    } finally {
+      setIsCreating(false);
     }
-    setIsCreating(false);
   };
 
   const copyToClipboard = () => {

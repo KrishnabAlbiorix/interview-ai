@@ -32,7 +32,8 @@ export const useSpeech = () => {
 
   const startListening = useCallback(async () => {
     try {
-      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream`);
+      const { interviewId, clientId } = useInterviewStore.getState();
+      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
       wsRef.current = ws;
 
       ws.onopen = async () => {
@@ -116,8 +117,14 @@ export const useSpeech = () => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
-            // Server commanded submission. Save text and stop listening to trigger audio conversion.
             pendingTextRef.current = data.text;
+            stopListening();
+          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
+            useInterviewStore.setState({ 
+              error: "Session paused: This assessment was opened on another device.",
+              status: "idle",
+              isAiThinking: false 
+            });
             stopListening();
           }
         } catch (e) {
