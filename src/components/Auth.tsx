@@ -63,15 +63,9 @@ export function Auth() {
           </div>
 
           <button type="submit" disabled={isLoading} className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-2 mt-6">
-            {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <span>{isLogin ? 'Sign In' : 'Create Account'}</span>}
+            {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <span>Sign In</span>}
           </button>
         </form>
-
-        <div className="mt-6 text-center">
-          <button onClick={() => setIsLogin(!isLogin)} className="text-sm text-indigo-400 hover:text-indigo-300 transition-colors">
-            {isLogin ? "Don't have an account? Sign up" : "Already have an account? Sign in"}
-          </button>
-        </div>
       </div>
     </div>
   );

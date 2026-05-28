@@ -464,7 +464,15 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         )}
         
         <button
-          onClick={() => startSession(targetId || undefined, interviewData?.duration)}
+          onClick={() => {
+            // PRIME THE AUDIO ENGINE ONLY
+            window.speechSynthesis.resume();
+            const primer = new SpeechSynthesisUtterance(' ');
+            primer.volume = 0;
+            window.speechSynthesis.speak(primer);
+            
+            startSession(targetId || undefined, interviewData?.duration);
+          }}
           disabled={isAiThinking || (!canStart && interviewStatus === 'pending') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
@@ -728,12 +736,6 @@ function ReportScreen() {
             Review your automated evaluation and session transcript.
           </p>
         </div>
-        <button
-          onClick={() => window.location.reload()}
-          className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-95 shadow-[0_0_20px_rgba(79,70,229,0.3)] flex items-center space-x-2"
-        >
-          <span>Start New Session</span>
-        </button>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-10">
         <div className="lg:col-span-2 space-y-6">

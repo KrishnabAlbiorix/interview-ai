@@ -1,114 +1,177 @@
 import { useState, useCallback, useRef } from "react";
 import { useInterviewStore } from "../store/useInterviewStore";
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
-const BACKEND_WS_URL = BACKEND_URL.replace(/^http/, 'ws');
+const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const BACKEND_WS_URL = BACKEND_URL.startsWith("https")
+  ? BACKEND_URL.replace(/^https/, "wss")
+  : BACKEND_URL.replace(/^http/, "ws");
 
 export const useSpeech = () => {
   const [isListening, setIsListening] = useState(false);
   const { setAiSpeaking, submitCandidateAnswer } = useInterviewStore();
-  
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const pingIntervalRef = useRef<number | null>(null); // Keep-alive reference
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const pingIntervalRef = useRef<number | null>(null);
 
-  // MediaRecorder refs for saving audio chunks
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
 
-  const stopListening = useCallback(() => {
-    if (pingIntervalRef.current) { window.clearInterval(pingIntervalRef.current); pingIntervalRef.current = null; }
-    if (audioContextRef.current) { audioContextRef.current.close(); audioContextRef.current = null; }
-    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
-    
-    // Stop recording so the onstop event fires and triggers submission
+  // Prevents stale utterance callbacks from firing after we cancel/restart
+  const speechLockRef = useRef(0);
+  
+  // NEW: Gatekeeper to ensure mic stays off until the AI has spoken at least once
+  const hasAiSpokenRef = useRef(false);
+
+  // ==========================================
+  // PAUSE: Stop capture but KEEP AudioContext alive
+  // Called when AI starts speaking
+  // ==========================================
+  const pauseListening = useCallback(() => {
+    if (pingIntervalRef.current) {
+      window.clearInterval(pingIntervalRef.current);
+      pingIntervalRef.current = null;
+    }
+
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current.onaudioprocess = null;
+      processorRef.current = null;
+    }
+    if (sourceRef.current) {
+      sourceRef.current.disconnect();
+      sourceRef.current = null;
+    }
+
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
     }
-    
+
     setIsListening(false);
   }, []);
 
-  const startListening = useCallback(async () => {
+  // ==========================================
+  // STOP: Full teardown (AudioContext + everything)
+  // Called only on fatal error or interview end
+  // ==========================================
+  const stopListening = useCallback(() => {
+    pauseListening();
+
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+  }, [pauseListening]);
+
+  // INTERNAL CORE LOGIC: The actual function that connects to the mic and websocket
+  const startListeningInternal = useCallback(async () => {
     try {
       const { interviewId, clientId } = useInterviewStore.getState();
-      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
+      if (!interviewId || !clientId) return;
+
+      const ws = new WebSocket(
+        `${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`
+      );
       wsRef.current = ws;
 
+      const wsConnectTimeout = window.setTimeout(() => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          ws.close();
+          setIsListening(false);
+        }
+      }, 8000);
+
       ws.onopen = async () => {
+        window.clearTimeout(wsConnectTimeout);
         setIsListening(true);
 
-        // Start Ping-Pong Keep-Alive (every 20 seconds)
-        pingIntervalRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping' }));
-          }
-        }, 20000);
-
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
-        
-        // --- Setup MediaRecorder for Supabase Storage ---
-        audioChunksRef.current = [];
-        const mediaRecorder = new MediaRecorder(stream);
-        mediaRecorderRef.current = mediaRecorder;
-        
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { sampleRate: 16000, channelCount: 1 },
+          });
 
-        mediaRecorder.onstop = () => {
-          const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-          const reader = new FileReader();
-          reader.readAsDataURL(blob);
-          reader.onloadend = () => {
-            const base64data = (reader.result as string).split(",")[1];
-            if (pendingTextRef.current) {
-              submitCandidateAnswer(pendingTextRef.current, base64data);
-              pendingTextRef.current = null;
+          audioChunksRef.current = [];
+          const mediaRecorder = new MediaRecorder(stream);
+          mediaRecorderRef.current = mediaRecorder;
+
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) audioChunksRef.current.push(e.data);
+          };
+
+          mediaRecorder.onstop = () => {
+            const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+            const reader = new FileReader();
+            reader.readAsDataURL(blob);
+            reader.onloadend = () => {
+              const base64data = (reader.result as string).split(",")[1];
+              if (pendingTextRef.current) {
+                submitCandidateAnswer(pendingTextRef.current, base64data);
+                pendingTextRef.current = null;
+              }
+            };
+            stream.getTracks().forEach((track) => track.stop());
+          };
+          mediaRecorder.start();
+
+          let audioContext = audioContextRef.current;
+          if (!audioContext || audioContext.state === "closed") {
+            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
+              sampleRate: 16000,
+            });
+            audioContextRef.current = audioContext;
+          }
+
+          if (audioContext.state === "suspended") {
+            try {
+              await audioContext.resume();
+            } catch (e) {
+              console.warn("[Speech] AudioContext resume failed:", e);
+            }
+          }
+
+          const source = audioContext.createMediaStreamSource(stream);
+          sourceRef.current = source;
+
+          const processor = audioContext.createScriptProcessor(4096, 1, 1);
+          processorRef.current = processor;
+
+          source.connect(processor);
+          processor.connect(audioContext.destination);
+
+          processor.onaudioprocess = (e) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              const inputData = e.inputBuffer.getChannelData(0);
+              const pcm16 = new Int16Array(inputData.length);
+              for (let i = 0; i < inputData.length; i++) {
+                pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
+              }
+              ws.send(pcm16.buffer);
             }
           };
-          // Release microphone tracks
-          stream.getTracks().forEach(track => track.stop());
-        };
-        mediaRecorder.start();
-        // ----------------------------------------------
 
-        const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-        audioContextRef.current = audioContext;
-        
-        const source = audioContext.createMediaStreamSource(stream);
-        const processor = audioContext.createScriptProcessor(4096, 1, 1);
-        source.connect(processor);
-        processor.connect(audioContext.destination);
-
-        processor.onaudioprocess = (e) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            const inputData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-              pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
+          pingIntervalRef.current = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "ping" }));
             }
-            ws.send(pcm16.buffer);
-          }
-        };
-
+          }, 20000);
         } catch (err: any) {
-          console.error("[Speech Hook] Microphone access error:", err);
-          
-          let errorMsg = "Microphone access failed. Please check your browser permissions.";
-          if (err.name === "NotAllowedError" || err.message?.includes("Permission denied")) {
-            errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
-          } else if (err.name === "NotFoundError" || err.message?.includes("Requested device not found")) {
-            errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
+          console.error("[Speech] Mic access error:", err);
+          let errorMsg = "Microphone access failed. Check browser permissions.";
+          if (err.name === "NotAllowedError") {
+            errorMsg =
+              "Microphone denied. Click the lock icon in the address bar, allow Mic, and refresh.";
+          } else if (err.name === "NotFoundError") {
+            errorMsg = "No microphone detected. Plug one in and refresh.";
           }
-
-          useInterviewStore.setState({ 
-            error: errorMsg,
-            isAiThinking: false 
-          });
-          
+          useInterviewStore.setState({ error: errorMsg, isAiThinking: false });
           stopListening();
         }
       };
@@ -118,47 +181,112 @@ export const useSpeech = () => {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
             pendingTextRef.current = data.text;
-            stopListening();
+            pauseListening(); 
           } else if (data.type === "InterviewControl" && data.action === "KillSession") {
-            useInterviewStore.setState({ 
-              error: "Session paused: This assessment was opened on another device.",
+            useInterviewStore.setState({
+              error: "Session paused: opened on another device.",
               status: "idle",
-              isAiThinking: false 
+              isAiThinking: false,
             });
             stopListening();
           }
         } catch (e) {
-          // Ignore parse errors from raw binary
+          // Ignore non-JSON binary frames
         }
       };
-    } catch (err: any) { 
-      console.error("[Speech Hook] Microphone access error:", err);
-      
-      let errorMsg = "Microphone access failed. Please check your browser permissions.";
-      if (err.name === "NotAllowedError" || (err.message && err.message.includes("Permission denied"))) {
-        errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
-      } else if (err.name === "NotFoundError" || (err.message && err.message.includes("Requested device not found"))) {
-        errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
-      }
 
-      // Surface the error to the global Zustand store so the UI displays the red banner
-      useInterviewStore.setState({ 
-        error: errorMsg,
-        isAiThinking: false 
+      ws.onerror = (e) => {
+        console.error("[Speech] WebSocket error:", e);
+        stopListening();
+      };
+
+      ws.onclose = () => {
+        setIsListening(false);
+      };
+    } catch (err: any) {
+      console.error("[Speech] WS init error:", err);
+      useInterviewStore.setState({
+        error: "Failed to initialize audio stream.",
+        isAiThinking: false,
       });
-      
-      stopListening(); 
+      stopListening();
     }
-  }, [submitCandidateAnswer, stopListening]);
+  }, [submitCandidateAnswer, stopListening, pauseListening]);
 
-  const speak = useCallback((text: string) => {
-    stopListening();
+  // THE GATEKEEPER: Exposed to the rest of the app to block early mic activation
+  const startListening = useCallback(() => {
+    if (!hasAiSpokenRef.current) {
+      console.log("[Speech] Blocked premature mic activation. Waiting for AI to speak first.");
+      return;
+    }
+    startListeningInternal();
+  }, [startListeningInternal]);
+
+  const speak = useCallback(
+    (text: string) => {
+      // Unlock the external mic trigger now that the AI has officially participated
+      hasAiSpokenRef.current = true;
+
+      // Use pauseListening so AudioContext survives while AI talks
+      pauseListening();
+
+      // Cancel any queued/ghost utterances so old onend handlers don't leak
+      window.speechSynthesis.cancel();
+
+      const lockId = ++speechLockRef.current;
+
+      setAiSpeaking(true);
+      const utterance = new SpeechSynthesisUtterance(text);
+
+      // Prevent Chrome GC from killing the utterance
+      (window as any)._synthUtterance = utterance;
+
+      const fallbackTimeout = window.setTimeout(() => {
+        if (speechLockRef.current !== lockId) return;
+        console.warn("[Speech] onend dropped. Failsafe mic unlock.");
+        setAiSpeaking(false);
+        // Bypass the gatekeeper and call internal logic directly
+        startListeningInternal();
+      }, Math.max(text.length * 90, 4000));
+
+      utterance.onstart = () => {
+        if (speechLockRef.current !== lockId) return;
+        setAiSpeaking(true);
+      };
+
+      utterance.onend = () => {
+        if (speechLockRef.current !== lockId) return;
+        window.clearTimeout(fallbackTimeout);
+        setAiSpeaking(false);
+        // Bypass the gatekeeper and call internal logic directly
+        startListeningInternal();
+      };
+
+      utterance.onerror = (e) => {
+        if (speechLockRef.current !== lockId) return;
+        console.error("[Speech] Synthesis error:", e);
+        window.clearTimeout(fallbackTimeout);
+        setAiSpeaking(false);
+        // Bypass the gatekeeper and call internal logic directly
+        startListeningInternal();
+      };
+
+      window.speechSynthesis.speak(utterance);
+    },
+    [setAiSpeaking, pauseListening, startListeningInternal]
+  );
+
+  // STABLE cancelSpeech 
+  const cancelSpeech = useCallback(() => {
     window.speechSynthesis.cancel();
-    setAiSpeaking(true);
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.onend = () => { setAiSpeaking(false); startListening(); };
-    window.speechSynthesis.speak(utterance);
-  }, [setAiSpeaking, stopListening, startListening]);
+    stopListening();
+  }, [stopListening]);
 
-  return { speak, startListening, stopListening, cancelSpeech: () => { window.speechSynthesis.cancel(); stopListening(); }, isListening };
+  return {
+    speak,
+    startListening, // Exports the safe Gatekeeper
+    stopListening,
+    cancelSpeech,
+    isListening,
+  };
 };

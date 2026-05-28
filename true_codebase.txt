@@ -119,7 +119,7 @@ create table public.interviews (
     interview_type text default 'Technical',
     difficulty text default 'Medium',
     duration integer default 15,
-    status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled')),
+    status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled', 'incomplete', 'partially_completed')),
     invite_token uuid default uuid_generate_v4(),
     started_at timestamp with time zone,
     completed_at timestamp with time zone,
@@ -641,12 +641,11 @@ export default {
 				// Only apply the abandoned status if they were currently active and owned the lock
 				if (intData[0] && intData[0].engine_state?.session_client_id === clientId && intData[0].status === 'active') {
 					const newState = { ...intData[0].engine_state, last_heartbeat: null };
-					
-					// Instantly mark as abandoned
+					// Instantly mark as incomplete
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ status: 'abandoned', engine_state: newState })
+						body: JSON.stringify({ status: 'incomplete', engine_state: newState })
 					});
 				}
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -674,31 +673,46 @@ export default {
 				const clientId = crypto.randomUUID();
 				const nowIso = new Date().toISOString();
 
-				// STRICT CHECK: ACTIVE SESSION LOCK
-				if (info.status === 'active') {
+				// STRICT CHECK: ACTIVE SESSION LOCK & REJOIN WINDOW
+				if (['active', 'incomplete', 'partially_completed'].includes(info.status)) {
 					const lastHeartbeatStr = info.engine_state?.last_heartbeat;
-					if (lastHeartbeatStr) {
-						const lastHeartbeat = new Date(lastHeartbeatStr).getTime();
-						const now = new Date().getTime();
-						// If the last heartbeat was less than 15 seconds ago, BLOCK access entirely.
-						if (now - lastHeartbeat < 15000) {
-							return new Response(JSON.stringify({ 
-								error: "This session is currently active on another device or tab. Please close it there, wait 15 seconds, and try again.",
-								type: 'SESSION_LOCKED'
-							}), { status: 409, headers: corsHeaders });
-						}
+					const lastHeartbeat = lastHeartbeatStr ? new Date(lastHeartbeatStr).getTime() : new Date(info.started_at).getTime();
+					const now = new Date().getTime();
+					const timeSinceHb = now - lastHeartbeat;
+
+					// 1. Concurrency Lock: Prevent multiple joins if recently active (< 60s)
+					if (info.status === 'active' && timeSinceHb < 60000) {
+						return new Response(JSON.stringify({ 
+							error: "This session is currently active. If you just disconnected, please wait 60 seconds for the connection to clear before rejoining.",
+							type: 'SESSION_LOCKED'
+						}), { status: 409, headers: corsHeaders });
 					}
 
+					// 2. 5-Minute Rejoin Expiration Lock
+					if (timeSinceHb > 300000) {
+						// Auto-mark as partially completed since the 5 minute window passed
+						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+							method: 'PATCH',
+							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+							body: JSON.stringify({ status: 'partially_completed' }),
+						});
+						return new Response(JSON.stringify({ 
+							error: "Your 5-minute window to reconnect has expired. This assessment is permanently closed.",
+							type: 'SESSION_EXPIRED'
+						}), { status: 403, headers: corsHeaders });
+					}
+
+					// 3. Valid Rejoin (within 5 mins) -> Resume the session
 					const history = await getMessages(env, interviewId);
 					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
-					
 					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
+					
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
 						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState }),
+						body: JSON.stringify({ status: 'active', engine_state: newState }), // Ensure status goes back to active
 					});
-
+					
 					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
 						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 					});
@@ -1592,7 +1606,7 @@ export default function App() {
 // SCREEN 1: Welcome & Verification Screen
 // ==========================================
 function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, isDuplicateTab?: boolean }) {
-  const { startSession, isAiThinking } = useInterviewStore();
+  const { startSession, isAiThinking, error, clearError } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
   const [loadingInfo, setLoadingInfo] = useState(true);
@@ -1637,7 +1651,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
       setInterviewData(data);
       setInterviewStatus(data.status);
       
-      if (data.status === 'completed' || data.status === 'cancelled') {
+      if (data.status === 'completed' || data.status === 'cancelled' || data.status === 'partially_completed') {
         setCanStart(false);
         setLoadingInfo(false);
         return;
@@ -1657,6 +1671,10 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
 
       if (data.scheduled_at) {
         setScheduleTime(new Date(data.scheduled_at));
+        // Bypass the timer lock if they are returning to an already started session
+        if (data.status === 'incomplete' || data.status === 'active') {
+          setCanStart(true);
+        }
       } else {
         setCanStart(true);
       }
@@ -1665,6 +1683,14 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     
     fetchInfo();
   }, [targetId]);
+
+  // Watch for the specific 5-minute permanently closed error from the backend
+  useEffect(() => {
+    if (error && error.includes("permanently closed")) {
+      setInterviewStatus("partially_completed");
+      clearError(); // Clear the top red toast so we rely purely on the full-screen UI
+    }
+  }, [error, clearError]);
 
   useEffect(() => {
     if (!scheduleTime || interviewStatus !== 'pending') return;
@@ -1706,8 +1732,8 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     ) {
       setIsVerified(true);
       setAuthError('');
-      // Auto-resume if they were already active before losing connection
-      if (interviewData.status === 'active') {
+      // Auto-resume if they were already active or incomplete before losing connection
+      if (interviewData.status === 'active' || interviewData.status === 'incomplete') {
          startSession(targetId || undefined, interviewData?.duration);
       }
     } else {
@@ -1763,16 +1789,21 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     );
   }
 
-  // 3. COMPLETED SCREEN
-  if (interviewStatus === 'completed') {
+  // 3. COMPLETED OR PARTIALLY COMPLETED SCREEN
+  if (interviewStatus === 'completed' || interviewStatus === 'partially_completed') {
+    const isPartial = interviewStatus === 'partially_completed';
     return (
-      <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-indigo-500/20">
-        <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
-          <CheckCircle2 className="w-10 h-10 text-emerald-400" />
+      <div className={`glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border ${isPartial ? 'border-indigo-500/20' : 'border-emerald-500/20'}`}>
+        <div className={`w-20 h-20 rounded-2xl flex items-center justify-center mx-auto mb-8 border ${isPartial ? 'bg-indigo-500/10 border-indigo-500/20' : 'bg-emerald-500/10 border-emerald-500/20'}`}>
+          <CheckCircle2 className={`w-10 h-10 ${isPartial ? 'text-indigo-400' : 'text-emerald-400'}`} />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Assessment Completed</h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
+          Assessment {isPartial ? 'Closed' : 'Completed'}
+        </h1>
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
-          You have successfully completed this interview session. <br/><br/>
+          {isPartial
+            ? "This session was disconnected and the 5-minute reconnect window has expired. The assessment is now permanently closed."
+            : "You have successfully completed this interview session."} <br/><br/>
           The recruiter will review your results and get back to you shortly. You may now close this tab.
         </p>
       </div>
@@ -1904,8 +1935,16 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         )}
         
         <button
-          onClick={() => startSession(targetId || undefined, interviewData?.duration)}
-          disabled={isAiThinking || (!canStart && interviewStatus !== 'active') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
+          onClick={() => {
+            // PRIME THE AUDIO ENGINE ONLY
+            window.speechSynthesis.resume();
+            const primer = new SpeechSynthesisUtterance(' ');
+            primer.volume = 0;
+            window.speechSynthesis.speak(primer);
+            
+            startSession(targetId || undefined, interviewData?.duration);
+          }}
+          disabled={isAiThinking || (!canStart && interviewStatus === 'pending') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
@@ -1916,13 +1955,13 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
           <span>
             {isAiThinking 
               ? "Initializing Session..." 
-              : (!canStart && interviewStatus !== 'active') 
+              : (!canStart && interviewStatus === 'pending') 
                 ? "Waiting for Scheduled Time" 
                 : "Begin Assessment"}
           </span>
         </button>
         
-        {!canStart && interviewStatus !== 'active' && (
+        {!canStart && interviewStatus === 'pending' && (
           <p className="text-xs text-zinc-500 mt-4">The "Begin Assessment" button will activate 5 minutes prior to your scheduled time.</p>
         )}
       </div>
@@ -2168,12 +2207,6 @@ function ReportScreen() {
             Review your automated evaluation and session transcript.
           </p>
         </div>
-        <button
-          onClick={() => window.location.reload()}
-          className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-95 shadow-[0_0_20px_rgba(79,70,229,0.3)] flex items-center space-x-2"
-        >
-          <span>Start New Session</span>
-        </button>
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-10">
         <div className="lg:col-span-2 space-y-6">
@@ -2313,18 +2346,20 @@ export const api = {
 import { useState, useCallback, useRef } from "react";
 import { useInterviewStore } from "../store/useInterviewStore";
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
-const BACKEND_WS_URL = BACKEND_URL.replace(/^http/, 'ws');
+// Perfectly parse http->ws and https->wss, while stripping any trailing slashes
+const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, '');
+const BACKEND_WS_URL = BACKEND_URL.startsWith('https') 
+  ? BACKEND_URL.replace(/^https/, 'wss') 
+  : BACKEND_URL.replace(/^http/, 'ws');
 
 export const useSpeech = () => {
   const [isListening, setIsListening] = useState(false);
   const { setAiSpeaking, submitCandidateAnswer } = useInterviewStore();
-  
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const pingIntervalRef = useRef<number | null>(null); // Keep-alive reference
+  const pingIntervalRef = useRef<number | null>(null);
 
-  // MediaRecorder refs for saving audio chunks
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
@@ -2334,7 +2369,6 @@ export const useSpeech = () => {
     if (audioContextRef.current) { audioContextRef.current.close(); audioContextRef.current = null; }
     if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
     
-    // Stop recording so the onstop event fires and triggers submission
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
     }
@@ -2351,7 +2385,6 @@ export const useSpeech = () => {
       ws.onopen = async () => {
         setIsListening(true);
 
-        // Start Ping-Pong Keep-Alive (every 20 seconds)
         pingIntervalRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
@@ -2361,54 +2394,50 @@ export const useSpeech = () => {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1 } });
         
-        // --- Setup MediaRecorder for Supabase Storage ---
-        audioChunksRef.current = [];
-        const mediaRecorder = new MediaRecorder(stream);
-        mediaRecorderRef.current = mediaRecorder;
-        
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
+          audioChunksRef.current = [];
+          const mediaRecorder = new MediaRecorder(stream);
+          mediaRecorderRef.current = mediaRecorder;
+          
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) audioChunksRef.current.push(e.data);
+          };
 
-        mediaRecorder.onstop = () => {
-          const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-          const reader = new FileReader();
-          reader.readAsDataURL(blob);
-          reader.onloadend = () => {
-            const base64data = (reader.result as string).split(",")[1];
-            if (pendingTextRef.current) {
-              submitCandidateAnswer(pendingTextRef.current, base64data);
-              pendingTextRef.current = null;
+          mediaRecorder.onstop = () => {
+            const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+            const reader = new FileReader();
+            reader.readAsDataURL(blob);
+            reader.onloadend = () => {
+              const base64data = (reader.result as string).split(",")[1];
+              if (pendingTextRef.current) {
+                submitCandidateAnswer(pendingTextRef.current, base64data);
+                pendingTextRef.current = null;
+              }
+            };
+            stream.getTracks().forEach(track => track.stop());
+          };
+          mediaRecorder.start();
+
+          const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+          audioContextRef.current = audioContext;
+          
+          const source = audioContext.createMediaStreamSource(stream);
+          const processor = audioContext.createScriptProcessor(4096, 1, 1);
+          source.connect(processor);
+          processor.connect(audioContext.destination);
+
+          processor.onaudioprocess = (e) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              const inputData = e.inputBuffer.getChannelData(0);
+              const pcm16 = new Int16Array(inputData.length);
+              for (let i = 0; i < inputData.length; i++) {
+                pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
+              }
+              ws.send(pcm16.buffer);
             }
           };
-          // Release microphone tracks
-          stream.getTracks().forEach(track => track.stop());
-        };
-        mediaRecorder.start();
-        // ----------------------------------------------
-
-        const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-        audioContextRef.current = audioContext;
-        
-        const source = audioContext.createMediaStreamSource(stream);
-        const processor = audioContext.createScriptProcessor(4096, 1, 1);
-        source.connect(processor);
-        processor.connect(audioContext.destination);
-
-        processor.onaudioprocess = (e) => {
-          if (ws.readyState === WebSocket.OPEN) {
-            const inputData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-              pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
-            }
-            ws.send(pcm16.buffer);
-          }
-        };
 
         } catch (err: any) {
           console.error("[Speech Hook] Microphone access error:", err);
-          
           let errorMsg = "Microphone access failed. Please check your browser permissions.";
           if (err.name === "NotAllowedError" || err.message?.includes("Permission denied")) {
             errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
@@ -2416,11 +2445,7 @@ export const useSpeech = () => {
             errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
           }
 
-          useInterviewStore.setState({ 
-            error: errorMsg,
-            isAiThinking: false 
-          });
-          
+          useInterviewStore.setState({ error: errorMsg, isAiThinking: false });
           stopListening();
         }
       };
@@ -2444,31 +2469,48 @@ export const useSpeech = () => {
         }
       };
     } catch (err: any) { 
-      console.error("[Speech Hook] Microphone access error:", err);
-      
-      let errorMsg = "Microphone access failed. Please check your browser permissions.";
-      if (err.name === "NotAllowedError" || (err.message && err.message.includes("Permission denied"))) {
-        errorMsg = "Microphone access was denied. Please click the lock icon in your browser's address bar, allow microphone access, and refresh.";
-      } else if (err.name === "NotFoundError" || (err.message && err.message.includes("Requested device not found"))) {
-        errorMsg = "No microphone detected. Please plug in a microphone and refresh the page.";
-      }
-
-      // Surface the error to the global Zustand store so the UI displays the red banner
-      useInterviewStore.setState({ 
-        error: errorMsg,
-        isAiThinking: false 
-      });
-      
+      console.error("[Speech Hook] WebSocket initialization error:", err);
+      useInterviewStore.setState({ error: "Failed to initialize audio stream.", isAiThinking: false });
       stopListening(); 
     }
   }, [submitCandidateAnswer, stopListening]);
 
   const speak = useCallback((text: string) => {
-    stopListening();
-    window.speechSynthesis.cancel();
+    stopListening(); // Ensure any active mic is cleanly turned off before speaking
+    
     setAiSpeaking(true);
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.onend = () => { setAiSpeaking(false); startListening(); };
+    
+    // CRITICAL: Prevent Chrome Garbage Collection Bug from silently killing the onend event
+    (window as any)._synthUtterance = utterance;
+
+    // Failsafe: Guarantee the mic unlocks even if the browser speech engine crashes
+    const fallbackTimeout = setTimeout(() => {
+      console.warn("[Speech Failsafe] onend event dropped. Forcing mic unlock.");
+      setAiSpeaking(false);
+      startListening();
+    }, Math.max(text.length * 90, 4000));
+
+    // Ensure the animation stays active while speaking
+    utterance.onstart = () => {
+      setAiSpeaking(true);
+    };
+
+    // When speech finishes, turn off the animation and turn ON the microphone
+    utterance.onend = () => { 
+      clearTimeout(fallbackTimeout);
+      setAiSpeaking(false); 
+      startListening(); 
+    };
+
+    // If the browser blocks it, fail gracefully and turn ON the microphone anyway
+    utterance.onerror = (e) => {
+      console.error("[Speech Hook] Synthesis Error:", e);
+      clearTimeout(fallbackTimeout);
+      setAiSpeaking(false);
+      startListening();
+    };
+
     window.speechSynthesis.speak(utterance);
   }, [setAiSpeaking, stopListening, startListening]);
 
@@ -2756,15 +2798,9 @@ export function Auth() {
           </div>
 
           <button type="submit" disabled={isLoading} className="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-2 mt-6">
-            {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <span>{isLogin ? 'Sign In' : 'Create Account'}</span>}
+            {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <span>Sign In</span>}
           </button>
         </form>
-
-        <div className="mt-6 text-center">
-          <button onClick={() => setIsLogin(!isLogin)} className="text-sm text-indigo-400 hover:text-indigo-300 transition-colors">
-            {isLogin ? "Don't have an account? Sign up" : "Already have an account? Sign in"}
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -2797,6 +2833,7 @@ import {
   X,
   XCircle,
   Lock,
+  Info,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
@@ -2870,51 +2907,59 @@ export function Dashboard() {
       if (error) throw error;
 
       // ==========================================
-      // THE ZOMBIE SWEEPER (PATCHED LOGIC)
+      // THE ZOMBIE SWEEPER (ENHANCED & PATCHED)
       // ==========================================
       if (data && data.length > 0) {
         const now = Date.now();
-        const zombieIds: string[] = [];
+        const incompleteIds: string[] = [];
+        const partialIds: string[] = [];
 
         data.forEach((interview) => {
-          if (interview.status === "active") {
+          if (interview.status === "active" || interview.status === "incomplete") {
             const lastHb = interview.engine_state?.last_heartbeat;
             
-            // CONDITION 1: The heartbeat is entirely missing (null), meaning the lock was dropped but status didn't update
             if (!lastHb) {
-              zombieIds.push(interview.id);
-            } 
-            // CONDITION 2: The heartbeat exists but is older than 60 seconds (Browser crashed offline)
-            else {
+              if (interview.status === "active") incompleteIds.push(interview.id);
+            } else {
               const lastHbTime = new Date(lastHb).getTime();
-              if (now - lastHbTime > 60000) {
-                zombieIds.push(interview.id);
+              const diff = now - lastHbTime;
+              
+              // If disconnected for > 15 mins (900000 ms), mark partially_completed
+              if (diff > 900000 && interview.status !== "partially_completed") {
+                partialIds.push(interview.id);
+              } 
+              // If disconnected for > 90 secs (increased for browser throttling), mark incomplete
+              else if (diff > 90000 && diff <= 900000 && interview.status === "active") {
+                incompleteIds.push(interview.id);
               }
             }
           }
         });
 
-        if (zombieIds.length > 0) {
-          // Mark as 'abandoned'
-          await supabase
-            .from("interviews")
-            .update({ status: "abandoned" })
-            .in("id", zombieIds);
-
+        if (incompleteIds.length > 0 || partialIds.length > 0) {
+          if (incompleteIds.length > 0) {
+            await supabase.from("interviews").update({ status: "incomplete" }).in("id", incompleteIds);
+          }
+          if (partialIds.length > 0) {
+            await supabase.from("interviews").update({ status: "partially_completed" }).in("id", partialIds);
+          }
+          
           const { data: cleanData, error: cleanError } = await supabase
             .from("interviews")
             .select("*, interview_evaluations(overall_score)")
             .order("created_at", { ascending: false });
-
+            
           if (!cleanError && cleanData) {
             setInterviews(cleanData);
             return;
           }
         }
       }
+      
+      // CRITICAL FIX: Ensure state updates if no zombies were found
+      setInterviews(data || []);
       // ==========================================
 
-      setInterviews(data || []);
     } catch (error) {
       console.error("Error fetching interviews:", error);
     } finally {
@@ -3646,7 +3691,7 @@ export function Dashboard() {
                     <span className="text-zinc-200 font-medium">{new Date(interview.expires_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
                   </div>
                 )}
-                {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
+                {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
                   <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
                     <span className="text-zinc-500">Candidate Access PIN</span>
                     <span className="text-amber-400 font-mono font-bold tracking-widest text-base">{interview.otp}</span>
@@ -3654,7 +3699,7 @@ export function Dashboard() {
                 )}
               </div>
 
-              {interview.status === "pending" && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
+              {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
                 <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
                   <button
                     onClick={(e) => copyExistingLink(e, interview.id)}
@@ -3912,8 +3957,25 @@ export function Dashboard() {
               <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
                 Candidate
               </th>
-              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
-                Status
+              <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider relative group cursor-help">
+                <div className="flex items-center space-x-1.5">
+                  <span>Status</span>
+                  <Info className="w-3.5 h-3.5 opacity-60 hover:opacity-100 transition-opacity" />
+                  
+                  {/* Tooltip Legend */}
+                  <div className="absolute left-0 top-full mt-2 w-64 bg-zinc-900 border border-white/10 rounded-xl p-4 shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                      <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">Status Guide</h4>
+                      <ul className="space-y-2 text-xs text-zinc-400 normal-case">
+                          <li><strong className="text-blue-400 font-semibold">Active:</strong> Candidate is online.</li>
+                          <li><strong className="text-orange-400 font-semibold">Incomplete:</strong> Candidate disconnected. (5-min rejoin window).</li>
+                          <li><strong className="text-indigo-400 font-semibold">Partially Completed:</strong> Session abandoned. Window expired.</li>
+                          <li><strong className="text-emerald-400 font-semibold">Completed:</strong> Finished successfully.</li>
+                          <li><strong className="text-amber-400 font-semibold">Pending:</strong> Waiting for candidate.</li>
+                          <li><strong className="text-red-400 font-semibold">Cancelled:</strong> Terminated by recruiter.</li>
+                          <li><strong className="text-zinc-400 font-semibold">Expired:</strong> Time window elapsed.</li>
+                      </ul>
+                  </div>
+                </div>
               </th>
               <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
                 Type
@@ -3945,16 +4007,20 @@ export function Dashboard() {
                   {(() => {
                     const isExpired = int.status === "pending" && int.expires_at && new Date() > new Date(int.expires_at);
                     const displayStatus = isExpired ? "expired" : int.status;
+                    
+                    const formatStatus = (s: string) => s === 'partially_completed' ? 'Partially Completed' : s;
+
                     return (
-                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium ${
+                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
                         displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : 
                         displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
                         displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
                         displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
-                        displayStatus === "abandoned" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
+                        displayStatus === "partially_completed" ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                        displayStatus === "incomplete" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
                         "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                       }`}>
-                        {displayStatus === "abandoned" ? "Disconnected" : displayStatus}
+                        {formatStatus(displayStatus)}
                       </span>
                     );
                   })()}
@@ -3969,7 +4035,7 @@ export function Dashboard() {
                 </td>
                 <td className="p-5 text-right">
                   <div className="flex items-center justify-end space-x-3">
-                    {int.status === "pending" && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
+                    {['pending', 'active', 'incomplete'].includes(int.status) && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
                       <button
                         onClick={(e) => copyExistingLink(e, int.id)}
                         title="Copy Invite Link"
