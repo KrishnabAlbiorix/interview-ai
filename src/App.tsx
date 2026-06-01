@@ -800,74 +800,51 @@ function ReportScreen() {
       msg.role === "system" &&
       msg.content.includes("=== FINAL EVALUATION REPORT ==="),
   );
-  const hasEval = evalIndex !== -1;
-  const evaluationText = hasEval
-    ? history[evalIndex].content
-        .replace("=== FINAL EVALUATION REPORT ===", "")
-        .trim()
-    : "Evaluation data is currently unavailable.";
   const displayHistory = history.filter((_, index) => index !== evalIndex);
 
   return (
-    <div className="glass-panel rounded-3xl p-10 max-w-6xl mx-auto w-full animate-fade-in shadow-2xl">
+    <div className="glass-panel rounded-3xl p-10 max-w-4xl mx-auto w-full animate-fade-in shadow-2xl">
       <div className="flex justify-between items-end mb-10 pb-8 border-b border-white/10">
         <div>
           <div className="flex items-center space-x-3 mb-2">
-            <CheckCircle2 className="w-8 h-8 text-emerald-400" />
+            <CheckCircle2 className="w-8 h-8 text-emerald-400"/>
             <h2 className="text-3xl font-bold text-zinc-100 tracking-tight">
               Assessment Complete
             </h2>
           </div>
           <p className="text-zinc-400 text-lg ml-11">
-            Review your automated evaluation and session transcript.
+            Review your session transcript below. You may now close this tab.
           </p>
         </div>
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-10">
-        <div className="lg:col-span-2 space-y-6">
-          <div className="bg-zinc-900/80 rounded-2xl p-8 border border-indigo-500/20 relative overflow-hidden h-full shadow-lg">
-            <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
-            <div className="flex items-center space-x-3 mb-6 relative z-10">
-              <Activity className="w-5 h-5 text-indigo-400" />
-              <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest">
-                Performance Insights
-              </h3>
-            </div>
-            <div className="relative z-10 text-zinc-300 text-sm leading-relaxed">
-              <pre className="whitespace-pre-wrap font-sans">
-                {evaluationText}
-              </pre>
-            </div>
-          </div>
+      
+      <div className="flex flex-col h-[600px]">
+        <div className="flex items-center space-x-3 mb-6">
+          <MessageSquare className="w-5 h-5 text-zinc-500"/>
+          <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-widest">
+            Session Transcript
+          </h3>
         </div>
-        <div className="lg:col-span-3 flex flex-col h-[600px]">
-          <div className="flex items-center space-x-3 mb-6">
-            <MessageSquare className="w-5 h-5 text-zinc-500" />
-            <h3 className="text-sm font-bold text-zinc-500 uppercase tracking-widest">
-              Session Transcript
-            </h3>
-          </div>
-          <div className="flex-1 bg-zinc-950/50 rounded-2xl border border-white/5 p-6 overflow-y-auto custom-scrollbar space-y-6">
-            {displayHistory.map((msg, index) => (
-              <div
-                key={index}
-                className={`flex flex-col ${msg.role === "candidate" ? "items-end" : "items-start"}`}
+        <div className="flex-1 bg-zinc-950/50 rounded-2xl border border-white/5 p-6 overflow-y-auto custom-scrollbar space-y-6">
+          {displayHistory.map((msg, index) => (
+            <div
+              key={index}
+              className={`flex flex-col ${msg.role === "candidate" ? "items-end" : "items-start"}`}
+            >
+              <span
+                className={`text-[11px] font-bold mb-1.5 uppercase tracking-wider ${msg.role === "candidate" ? "text-indigo-400" : "text-zinc-500"}`}
               >
-                <span
-                  className={`text-[11px] font-bold mb-1.5 uppercase tracking-wider ${msg.role === "candidate" ? "text-indigo-400" : "text-zinc-500"}`}
-                >
-                  {msg.role === "candidate" ? "You" : "AI Interviewer"}
-                </span>
-                <div
-                  className={`p-4 rounded-2xl max-w-[85%] text-sm leading-relaxed shadow-md ${msg.role === "candidate" ? "bg-indigo-600 text-white rounded-tr-sm" : "bg-zinc-800/80 border border-white/5 text-zinc-200 rounded-tl-sm"}`}
-                >
-                  <pre className="whitespace-pre-wrap font-sans">
-                    {msg.content}
-                  </pre>
-                </div>
+                {msg.role === "candidate" ? "You" : "AI Interviewer"}
+              </span>
+              <div
+                className={`p-4 rounded-2xl max-w-[85%] text-sm leading-relaxed shadow-md ${msg.role === "candidate" ? "bg-indigo-600 text-white rounded-tr-sm" : "bg-zinc-800/80 border border-white/5 text-zinc-200 rounded-tl-sm"}`}
+              >
+                <pre className="whitespace-pre-wrap font-sans">
+                  {msg.content}
+                </pre>
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>
