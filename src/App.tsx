@@ -40,9 +40,8 @@ export default function App() {
 
   const view = targetId ? "candidate" : "dashboard";
   const { user, loading: authLoading, checkUser, signOut } = useAuthStore();
-  const { isOffline, showCheatWarning, tabViolations, isDuplicateTab } = useInterviewStability(
-    status === "active",
-  );
+  const { isOffline, showCheatWarning, tabViolations, isDuplicateTab } =
+    useInterviewStability(status === "active");
 
   useEffect(() => {
     checkUser();
@@ -121,7 +120,12 @@ export default function App() {
           )
         ) : (
           <div className="flex flex-col items-center justify-center flex-1 w-full mt-[-60px]">
-            {status === "idle" && <WelcomeScreen targetId={targetId} isDuplicateTab={isDuplicateTab} />}
+            {status === "idle" && (
+              <WelcomeScreen
+                targetId={targetId}
+                isDuplicateTab={isDuplicateTab}
+              />
+            )}
             {status === "active" && <ActiveInterviewScreen />}
             {status === "completed" && <ReportScreen />}
           </div>
@@ -134,7 +138,13 @@ export default function App() {
 // ==========================================
 // SCREEN 1: Welcome & Verification Screen
 // ==========================================
-function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, isDuplicateTab?: boolean }) {
+function WelcomeScreen({
+  targetId,
+  isDuplicateTab,
+}: {
+  targetId: string | null;
+  isDuplicateTab?: boolean;
+}) {
   const { startSession, isAiThinking, error, clearError } = useInterviewStore();
   const [scheduleTime, setScheduleTime] = useState<Date | null>(null);
   const [canStart, setCanStart] = useState(false);
@@ -147,8 +157,8 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
   // Security Auth States
   const [interviewData, setInterviewData] = useState<any>(null);
   const [isVerified, setIsVerified] = useState(false);
-  const [authForm, setAuthForm] = useState({ email: '', otp: '' });
-  const [authError, setAuthError] = useState('');
+  const [authForm, setAuthForm] = useState({ email: "", otp: "" });
+  const [authError, setAuthError] = useState("");
 
   // Compliance & Hardware States
   const [hasConsent, setHasConsent] = useState(false);
@@ -157,8 +167,8 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
   useEffect(() => {
     const checkMobile = () => setIsMobile(window.innerWidth < 768);
     checkMobile(); // Check on mount
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
+    window.addEventListener("resize", checkMobile);
+    return () => window.removeEventListener("resize", checkMobile);
   }, []);
 
   useEffect(() => {
@@ -167,41 +177,49 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
       setLoadingInfo(false);
       return;
     }
-    
+
     const fetchInfo = async () => {
-      const { data, error } = await supabase.from('interviews').select('*').eq('id', targetId).single();
-      
+      const { data, error } = await supabase
+        .from("interviews")
+        .select("*")
+        .eq("id", targetId)
+        .single();
+
       if (error || !data) {
         setIsInvalid(true);
         setLoadingInfo(false);
         return;
       }
-      
+
       setInterviewData(data);
       setInterviewStatus(data.status);
-      
-      if (data.status === 'completed' || data.status === 'cancelled' || data.status === 'partially_completed') {
+
+      if (
+        data.status === "completed" ||
+        data.status === "cancelled" ||
+        data.status === "partially_completed"
+      ) {
         setCanStart(false);
         setLoadingInfo(false);
         return;
       }
 
       // EXPIRED CHECK
-      if (data.expires_at && data.status === 'pending') {
+      if (data.expires_at && data.status === "pending") {
         const expiry = new Date(data.expires_at).getTime();
         const now = new Date().getTime();
         if (now > expiry) {
-           setIsExpired(true);
-           setCanStart(false);
-           setLoadingInfo(false);
-           return;
+          setIsExpired(true);
+          setCanStart(false);
+          setLoadingInfo(false);
+          return;
         }
       }
 
       if (data.scheduled_at) {
         setScheduleTime(new Date(data.scheduled_at));
         // Bypass the timer lock if they are returning to an already started session
-        if (data.status === 'incomplete' || data.status === 'active') {
+        if (data.status === "incomplete" || data.status === "active") {
           setCanStart(true);
         }
       } else {
@@ -209,7 +227,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
       }
       setLoadingInfo(false);
     };
-    
+
     fetchInfo();
   }, [targetId]);
 
@@ -222,7 +240,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
   }, [error, clearError]);
 
   useEffect(() => {
-    if (!scheduleTime || interviewStatus !== 'pending') return;
+    if (!scheduleTime || interviewStatus !== "pending") return;
 
     const checkTime = () => {
       const now = new Date();
@@ -237,7 +255,7 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         const days = Math.floor(diffMinutes / 1440);
         const hours = Math.floor((diffMinutes % 1440) / 60);
         const mins = Math.floor(diffMinutes % 60);
-        
+
         let msg = "Unlocks in ";
         if (days > 0) msg += `${days}d `;
         if (hours > 0) msg += `${hours}h `;
@@ -256,17 +274,21 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     if (!interviewData) return;
 
     if (
-      authForm.email.trim().toLowerCase() === interviewData.candidate_email.toLowerCase() &&
+      authForm.email.trim().toLowerCase() ===
+        interviewData.candidate_email.toLowerCase() &&
       authForm.otp.trim() === interviewData.otp
     ) {
       setIsVerified(true);
-      setAuthError('');
+      setAuthError("");
       // Auto-resume if they were already active or incomplete before losing connection
-      if (interviewData.status === 'active' || interviewData.status === 'incomplete') {
-         startSession(targetId || undefined, interviewData?.duration);
+      if (
+        interviewData.status === "active" ||
+        interviewData.status === "incomplete"
+      ) {
+        startSession(targetId || undefined, interviewData?.duration);
       }
     } else {
-      setAuthError('Invalid email or Access PIN. Please try again.');
+      setAuthError("Invalid email or Access PIN. Please try again.");
     }
   };
 
@@ -277,26 +299,34 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         <div className="w-20 h-20 bg-red-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-red-500/20">
           <AlertTriangle className="w-10 h-10 text-red-400" />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Invalid Assessment Link</h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
+          Invalid Assessment Link
+        </h1>
         <p className="text-zinc-400 text-lg leading-relaxed">
-          We couldn't find an active assessment with this link. <br/><br/>
-          Please make sure you copied the exact link provided in your email, or contact your recruiter if you believe this is an error.
+          We couldn't find an active assessment with this link. <br />
+          <br />
+          Please make sure you copied the exact link provided in your email, or
+          contact your recruiter if you believe this is an error.
         </p>
       </div>
     );
   }
 
   // 2. CANCELLED SCREEN
-  if (interviewStatus === 'cancelled') {
+  if (interviewStatus === "cancelled") {
     return (
       <div className="glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border border-red-500/20">
         <div className="w-20 h-20 bg-red-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-red-500/20">
           <XCircle className="w-10 h-10 text-red-400" />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Interview Cancelled</h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
+          Interview Cancelled
+        </h1>
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
-          This interview session has been cancelled by the recruiter. <br/><br/>
-          If you have any questions, please reach out directly to your hiring contact.
+          This interview session has been cancelled by the recruiter. <br />
+          <br />
+          If you have any questions, please reach out directly to your hiring
+          contact.
         </p>
       </div>
     );
@@ -309,31 +339,49 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         <div className="w-20 h-20 bg-amber-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-amber-500/20">
           <Clock className="w-10 h-10 text-amber-400" />
         </div>
-        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">Link Expired</h1>
+        <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
+          Link Expired
+        </h1>
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
-          The designated time window to complete this assessment has closed. <br/><br/>
-          Please contact your recruiter if you need to request a new invitation link.
+          The designated time window to complete this assessment has closed.{" "}
+          <br />
+          <br />
+          Please contact your recruiter if you need to request a new invitation
+          link.
         </p>
       </div>
     );
   }
 
   // 3. COMPLETED OR PARTIALLY COMPLETED SCREEN
-  if (interviewStatus === 'completed' || interviewStatus === 'partially_completed') {
-    const isPartial = interviewStatus === 'partially_completed';
+  if (
+    interviewStatus === "completed" ||
+    interviewStatus === "partially_completed"
+  ) {
+    const isPartial = interviewStatus === "partially_completed";
     return (
-      <div className={`glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border ${isPartial ? 'border-indigo-500/20' : 'border-emerald-500/20'}`}>
-        <div className={`w-20 h-20 rounded-2xl flex items-center justify-center mx-auto mb-8 border ${isPartial ? 'bg-indigo-500/10 border-indigo-500/20' : 'bg-emerald-500/10 border-emerald-500/20'}`}>
-          <CheckCircle2 className={`w-10 h-10 ${isPartial ? 'text-indigo-400' : 'text-emerald-400'}`} />
+      <div
+        className={`glass-panel rounded-2xl p-12 text-center max-w-2xl mx-auto w-full animate-fade-in shadow-2xl border ${isPartial ? "border-indigo-500/20" : "border-emerald-500/20"}`}
+      >
+        <div
+          className={`w-20 h-20 rounded-2xl flex items-center justify-center mx-auto mb-8 border ${isPartial ? "bg-indigo-500/10 border-indigo-500/20" : "bg-emerald-500/10 border-emerald-500/20"}`}
+        >
+          <CheckCircle2
+            className={`w-10 h-10 ${isPartial ? "text-indigo-400" : "text-emerald-400"}`}
+          />
         </div>
         <h1 className="text-3xl font-bold text-zinc-100 mb-4 tracking-tight">
-          Assessment {isPartial ? 'Closed' : 'Completed'}
+          Assessment {isPartial ? "Closed" : "Completed"}
         </h1>
+
         <p className="text-zinc-400 text-lg leading-relaxed mb-6">
           {isPartial
             ? "This session was disconnected and the 5-minute reconnect window has expired. The assessment is now permanently closed."
-            : "You have successfully completed this interview session."} <br/><br/>
-          The recruiter will review your results and get back to you shortly. You may now close this tab.
+            : "You have successfully completed this interview session."}{" "}
+          <br />
+          <br />
+          The recruiter will review your results and get back to you shortly.
+          You may now close this tab.
         </p>
       </div>
     );
@@ -344,7 +392,9 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
     return (
       <div className="flex flex-col items-center justify-center p-12">
         <Loader2 className="w-10 h-10 animate-spin text-indigo-500 mb-6" />
-        <span className="text-zinc-400 animate-pulse text-lg">Loading assessment data...</span>
+        <span className="text-zinc-400 animate-pulse text-lg">
+          Loading assessment data...
+        </span>
       </div>
     );
   }
@@ -356,44 +406,55 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
         <div className="w-16 h-16 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-6 border border-indigo-500/20">
           <Lock className="w-8 h-8 text-indigo-400" />
         </div>
-        <h1 className="text-2xl font-bold text-white mb-2 text-center">Security Verification</h1>
+        <h1 className="text-2xl font-bold text-white mb-2 text-center">
+          Security Verification
+        </h1>
         <p className="text-zinc-400 text-sm text-center mb-8">
-          Please verify your identity using the email address and 6-digit Access PIN provided by your recruiter.
+          Please verify your identity using the email address and 6-digit Access
+          PIN provided by your recruiter.
         </p>
 
         <form onSubmit={handleVerify} className="space-y-5">
           <div>
-            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">Email Address</label>
-            <input 
-              required 
-              type="email" 
-              value={authForm.email} 
-              onChange={e => setAuthForm({...authForm, email: e.target.value})} 
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors" 
-              placeholder="e.g. jane@example.com" 
+            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
+              Email Address
+            </label>
+            <input
+              required
+              type="email"
+              value={authForm.email}
+              onChange={(e) =>
+                setAuthForm({ ...authForm, email: e.target.value })
+              }
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors"
+              placeholder="e.g. jane@example.com"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">6-Digit Access PIN</label>
-            <input 
-              required 
-              type="text" 
+            <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider mb-2">
+              6-Digit Access PIN
+            </label>
+            <input
+              required
+              type="text"
               maxLength={6}
-              value={authForm.otp} 
-              onChange={e => setAuthForm({...authForm, otp: e.target.value})} 
-              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors font-mono tracking-widest text-lg text-center" 
-              placeholder="••••••" 
+              value={authForm.otp}
+              onChange={(e) =>
+                setAuthForm({ ...authForm, otp: e.target.value })
+              }
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors font-mono tracking-widest text-lg text-center"
+              placeholder="••••••"
             />
           </div>
-          
+
           {authError && (
-             <div className="bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg text-sm flex items-center">
-               <AlertTriangle className="w-4 h-4 mr-2 shrink-0" /> {authError}
-             </div>
+            <div className="bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg text-sm flex items-center">
+              <AlertTriangle className="w-4 h-4 mr-2 shrink-0" /> {authError}
+            </div>
           )}
 
-          <button 
-            type="submit" 
+          <button
+            type="submit"
             className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-medium transition-all active:scale-[0.98] shadow-lg shadow-indigo-500/20"
           >
             Verify & Continue
@@ -409,20 +470,29 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
       <div className="w-20 h-20 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto mb-8 border border-indigo-500/20">
         <BrainCircuit className="w-10 h-10 text-indigo-400" />
       </div>
-      <h1 className="text-4xl font-bold text-zinc-100 mb-3 tracking-tight">Welcome, {interviewData?.candidate_name.split(' ')[0]}</h1>
-      <h2 className="text-xl font-medium text-indigo-400 mb-6 tracking-wide">{interviewData?.position} Assessment</h2>
-      
+      <h1 className="text-4xl font-bold text-zinc-100 mb-3 tracking-tight">
+        Welcome, {interviewData?.candidate_name.split(" ")[0]}
+      </h1>
+      <h2 className="text-xl font-medium text-indigo-400 mb-6 tracking-wide">
+        {interviewData?.position} Assessment
+      </h2>
+
       <p className="text-zinc-400 text-lg mb-8 leading-relaxed max-w-lg mx-auto">
-        The AI interviewer is ready to begin. Please ensure you are in a quiet environment with a working microphone.
+        The AI interviewer is ready to begin. Please ensure you are in a quiet
+        environment with a working microphone.
       </p>
-      
+
       <div className="flex flex-col items-center">
-        {!canStart && interviewStatus !== 'active' && (
+        {!canStart && interviewStatus !== "active" && (
           <div className="bg-amber-500/10 border border-amber-500/20 text-amber-400 px-4 py-3 rounded-lg flex items-center space-x-2 mb-6 animate-fade-in">
             <Clock className="w-5 h-5" />
             <span className="font-medium text-sm">
-              Scheduled for {scheduleTime?.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}.
-              {timeMessage && ` (${timeMessage})`}
+              Scheduled for{" "}
+              {scheduleTime?.toLocaleString([], {
+                dateStyle: "short",
+                timeStyle: "short",
+              })}
+              .{timeMessage && ` (${timeMessage})`}
             </span>
           </div>
         )}
@@ -431,12 +501,15 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
           <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-4 rounded-xl flex items-start space-x-3 mb-6 text-left max-w-md animate-fade-in">
             <AlertTriangle className="w-6 h-6 shrink-0 mt-0.5" />
             <span className="text-sm leading-relaxed">
-              <strong>Mobile Device Detected:</strong> This assessment requires a desktop or laptop computer. The integrated code editor and AI environment are not supported on mobile devices. Please switch to a larger screen to continue.
+              <strong>Mobile Device Detected:</strong> This assessment requires
+              a desktop or laptop computer. The integrated code editor and AI
+              environment are not supported on mobile devices. Please switch to
+              a larger screen to continue.
             </span>
           </div>
         )}
 
-        {!isMobile && interviewStatus !== 'active' && (
+        {!isMobile && interviewStatus !== "active" && (
           <label className="flex items-start space-x-3 text-left mb-8 cursor-pointer group max-w-md animate-fade-in">
             <div className="relative flex items-start mt-0.5">
               <input
@@ -450,30 +523,38 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
               </div>
             </div>
             <span className="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors leading-relaxed">
-              I consent to having my microphone audio recorded, transcribed, and analyzed by AI for the purpose of this interview evaluation.
+              I consent to having my microphone audio recorded, transcribed, and
+              analyzed by AI for the purpose of this interview evaluation.
             </span>
           </label>
         )}
-        {isDuplicateTab && interviewStatus !== 'active' && (
+        {isDuplicateTab && interviewStatus !== "active" && (
           <div className="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 rounded-xl flex items-start space-x-3 mb-6 text-left max-w-md animate-fade-in">
             <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
             <span className="text-sm font-medium">
-              This interview is already open in another tab. Please close this tab to prevent conflicts.
+              This interview is already open in another tab. Please close this
+              tab to prevent conflicts.
             </span>
           </div>
         )}
-        
+
         <button
           onClick={() => {
             // PRIME THE AUDIO ENGINE ONLY
             window.speechSynthesis.resume();
-            const primer = new SpeechSynthesisUtterance(' ');
+            const primer = new SpeechSynthesisUtterance(" ");
             primer.volume = 0;
             window.speechSynthesis.speak(primer);
-            
+
             startSession(targetId || undefined, interviewData?.duration);
           }}
-          disabled={isAiThinking || (!canStart && interviewStatus === 'pending') || (!hasConsent && interviewStatus !== 'active') || isMobile || isDuplicateTab}
+          disabled={
+            isAiThinking ||
+            (!canStart && interviewStatus === "pending") ||
+            (!hasConsent && interviewStatus !== "active") ||
+            isMobile ||
+            isDuplicateTab
+          }
           className="group relative px-8 py-4 bg-zinc-100 hover:bg-white text-zinc-900 disabled:bg-zinc-800 disabled:text-zinc-500 font-semibold rounded-xl transition-all active:scale-[0.98] flex items-center justify-center space-x-3 mx-auto w-full max-w-sm overflow-hidden"
         >
           {isAiThinking ? (
@@ -482,16 +563,19 @@ function WelcomeScreen({ targetId, isDuplicateTab }: { targetId: string | null, 
             <Play className="w-5 h-5 fill-current" />
           )}
           <span>
-            {isAiThinking 
-              ? "Initializing Session..." 
-              : (!canStart && interviewStatus === 'pending') 
-                ? "Waiting for Scheduled Time" 
+            {isAiThinking
+              ? "Initializing Session..."
+              : !canStart && interviewStatus === "pending"
+                ? "Waiting for Scheduled Time"
                 : "Begin Assessment"}
           </span>
         </button>
-        
-        {!canStart && interviewStatus === 'pending' && (
-          <p className="text-xs text-zinc-500 mt-4">The "Begin Assessment" button will activate 5 minutes prior to your scheduled time.</p>
+
+        {!canStart && interviewStatus === "pending" && (
+          <p className="text-xs text-zinc-500 mt-4">
+            The "Begin Assessment" button will activate 5 minutes prior to your
+            scheduled time.
+          </p>
         )}
       </div>
     </div>
@@ -510,7 +594,7 @@ function ActiveInterviewScreen() {
     isCodingMode,
     toggleCodingMode,
     duration,
-    startedAt
+    startedAt,
   } = useInterviewStore();
   const { speak, isListening, cancelSpeech } = useSpeech();
   const lastSpokenIndex = useRef(-1);
@@ -531,16 +615,16 @@ function ActiveInterviewScreen() {
     const handleUnload = () => {
       api.releaseLock(currentInterviewId, currentClientId);
     };
-    
-    window.addEventListener('pagehide', handleUnload);
-    window.addEventListener('beforeunload', handleUnload);
+
+    window.addEventListener("pagehide", handleUnload);
+    window.addEventListener("beforeunload", handleUnload);
 
     return () => {
       cancelSpeech();
       clearInterval(heartbeatInterval);
-      window.removeEventListener('pagehide', handleUnload);
-      window.removeEventListener('beforeunload', handleUnload);
-      
+      window.removeEventListener("pagehide", handleUnload);
+      window.removeEventListener("beforeunload", handleUnload);
+
       // Standard cleanup
       api.releaseLock(currentInterviewId, currentClientId);
     };
@@ -553,13 +637,13 @@ function ActiveInterviewScreen() {
     if (!startedAt) return;
     const interval = setInterval(() => {
       const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
-      const remaining = (duration * 60) - elapsedSeconds;
+      const remaining = duration * 60 - elapsedSeconds;
 
       if (remaining <= 0) {
         clearInterval(interval);
         setTimeLeft(0);
         cancelSpeech();
-        endSession(); 
+        endSession();
       } else {
         setTimeLeft(remaining);
       }
@@ -570,7 +654,7 @@ function ActiveInterviewScreen() {
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
     const s = seconds % 60;
-    return `${m}:${s.toString().padStart(2, '0')}`;
+    return `${m}:${s.toString().padStart(2, "0")}`;
   };
 
   const currentQuestion =
@@ -612,7 +696,9 @@ function ActiveInterviewScreen() {
           </div>
 
           {/* Real-time Countdown Timer */}
-          <div className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border ${timeLeft < 120 ? 'bg-red-500/10 border-red-500/30 text-red-400 animate-pulse' : 'bg-zinc-900/80 border-zinc-700/50 text-zinc-300'}`}>
+          <div
+            className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border ${timeLeft < 120 ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse" : "bg-zinc-900/80 border-zinc-700/50 text-zinc-300"}`}
+          >
             <Clock className="w-3.5 h-3.5" />
             <span className="text-xs font-bold font-mono tracking-wider">
               {formatTime(timeLeft)}
