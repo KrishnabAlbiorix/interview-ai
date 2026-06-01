@@ -245,27 +245,38 @@ function WelcomeScreen({
     const checkTime = () => {
       const now = new Date();
       const diffMs = scheduleTime.getTime() - now.getTime();
-      const diffMinutes = diffMs / 60000;
 
-      if (diffMinutes <= 5) {
+      if (diffMs <= 0) {
         setCanStart(true);
         setTimeMessage("");
       } else {
         setCanStart(false);
-        const days = Math.floor(diffMinutes / 1440);
-        const hours = Math.floor((diffMinutes % 1440) / 60);
-        const mins = Math.floor(diffMinutes % 60);
+        const totalSeconds = Math.floor(diffMs / 1000);
 
-        let msg = "Unlocks in ";
-        if (days > 0) msg += `${days}d `;
-        if (hours > 0) msg += `${hours}h `;
-        msg += `${mins}m`;
-        setTimeMessage(msg);
+        if (totalSeconds < 3600) {
+          // ENTERPRISE BEST PRACTICE: Less than an hour away, show high-precision MM:SS ticker
+          const m = Math.floor(totalSeconds / 60);
+          const s = totalSeconds % 60;
+          setTimeMessage(`Unlocks in ${m}:${s.toString().padStart(2, "0")}`);
+        } else {
+          // More than an hour away: Show days, hours, and rounded-up minutes
+          const diffMinutes = diffMs / 60000;
+          const days = Math.floor(diffMinutes / 1440);
+          const hours = Math.floor((diffMinutes % 1440) / 60);
+          const mins = Math.ceil(diffMinutes % 60); // Use ceil so 1h 45s shows as 2m instead of 1m
+
+          let msg = "Unlocks in ";
+          if (days > 0) msg += `${days}d `;
+          if (hours > 0) msg += `${hours}h `;
+          msg += `${mins}m`;
+          setTimeMessage(msg);
+        }
       }
     };
 
     checkTime();
-    const interval = setInterval(checkTime, 10000);
+    // Bumped interval down to 1000ms (1 second) to support smooth seconds ticking
+    const interval = setInterval(checkTime, 1000);
     return () => clearInterval(interval);
   }, [scheduleTime, interviewStatus]);
 
@@ -573,8 +584,7 @@ function WelcomeScreen({
 
         {!canStart && interviewStatus === "pending" && (
           <p className="text-xs text-zinc-500 mt-4">
-            The "Begin Assessment" button will activate 5 minutes prior to your
-            scheduled time.
+            The "Begin Assessment" button will activate exactly at your scheduled time.
           </p>
         )}
       </div>
