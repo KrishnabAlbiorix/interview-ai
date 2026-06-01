@@ -4,7 +4,7 @@ import { Lock, Mail, Loader2 } from 'lucide-react';
 
 export function Auth() {
   const [isLoading, setIsLoading] = useState(false);
-  const [isLogin, setIsLogin] = useState(true);
+  const isLogin = true;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);

@@ -242,15 +242,22 @@ export function Dashboard() {
     e.preventDefault();
     if (!user) return alert("You must be logged in");
 
-    // Final validation check before submission
-    if (inviteForm.date === minDate && inviteForm.time < getMinTime(minDate)) {
-      setTimeError(`Please select a valid time (after ${getMinTime(minDate)})`);
-      return;
+    // Final validation check: Silent Auto-Bump
+    // If the time slipped into the past while filling the form, silently bump it to 'now'
+    let finalTime = inviteForm.time;
+    const currentMinTime = getMinTime(minDate);
+
+    if (inviteForm.date === minDate && finalTime < currentMinTime) {
+      finalTime = currentMinTime;
+      // Update form state silently so the UI reflects the corrected time
+      setInviteForm(prev => ({ ...prev, time: finalTime }));
+      setTimeError(""); // Clear any ghost errors
     }
 
     setIsCreating(true);
     try {
-      const scheduledAtDate = new Date(`${inviteForm.date}T${inviteForm.time}`);
+      // Use the corrected finalTime instead of inviteForm.time
+      const scheduledAtDate = new Date(`${inviteForm.date}T${finalTime}`);
       const scheduledAt = scheduledAtDate.toISOString();
       
       // Calculate a beautiful local time string with the Timezone appended (e.g., "May 27, 2026, 12:55 PM (Asia/Kolkata)")
