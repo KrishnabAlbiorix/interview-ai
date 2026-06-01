@@ -305,11 +305,20 @@ export function Dashboard() {
         })
       });
 
-      const responseData = await res.json();
-
+      // Handle non-JSON or error responses gracefully before parsing JSON
       if (!res.ok) {
-        throw new Error(responseData.error || "Failed to create interview");
+        const errorText = await res.text().catch(() => "");
+        let errorMessage = "Failed to create interview";
+        try {
+          const parsedError = JSON.parse(errorText);
+          errorMessage = parsedError.error || errorMessage;
+        } catch (e) {
+          errorMessage = `Backend Error (Status ${res.status}): ${errorText || "No response text available."}`;
+        }
+        throw new Error(errorMessage);
       }
+
+      const responseData = await res.json();
 
       const link = `${window.location.origin}?id=${responseData.interview.id}`;
       setGeneratedLink(link);
