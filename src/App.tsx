@@ -185,7 +185,8 @@ function WelcomeScreen({
         .eq("id", targetId)
         .single();
 
-      if (error || !data) {
+      // BLOCK ACCESS IF HIDDEN
+      if (error || !data || data.is_hidden) {
         setIsInvalid(true);
         setLoadingInfo(false);
         return;

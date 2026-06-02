@@ -155,6 +155,8 @@ import {
   XCircle,
   Lock,
   Info,
+  Trash2,
+  Loader2,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
@@ -168,6 +170,8 @@ export function Dashboard() {
   // View & Modal State
   const [showInvitePage, setShowInvitePage] = useState(false);
   const [showTimeModal, setShowTimeModal] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [isHiding, setIsHiding] = useState(false);
 
   // Date calculation for min/max limits
   const today = new Date();
@@ -223,6 +227,7 @@ export function Dashboard() {
       const { data, error } = await supabase
         .from("interviews")
         .select("*, interview_evaluations(overall_score)")
+        .neq("is_hidden", true)
         .order("created_at", { ascending: false });
 
       if (error) throw error;
@@ -268,6 +273,7 @@ export function Dashboard() {
           const { data: cleanData, error: cleanError } = await supabase
             .from("interviews")
             .select("*, interview_evaluations(overall_score)")
+            .neq("is_hidden", true)
             .order("created_at", { ascending: false });
             
           if (!cleanError && cleanData) {
@@ -523,6 +529,25 @@ export function Dashboard() {
       alert("Failed to cancel interview: " + err.message);
     } finally {
       setIsCancelling(false);
+    }
+  };
+
+  const confirmHideInterview = async () => {
+    if (!deleteConfirmId) return;
+    setIsHiding(true);
+    try {
+      const { error } = await supabase
+        .from("interviews")
+        .update({ is_hidden: true })
+        .eq("id", deleteConfirmId);
+
+      if (error) throw error;
+      fetchInterviews();
+      setDeleteConfirmId(null);
+    } catch (err: any) {
+      alert("Failed to remove interview: " + err.message);
+    } finally {
+      setIsHiding(false);
     }
   };
 
@@ -1389,6 +1414,28 @@ export function Dashboard() {
                         )}
                       </button>
                     )}
+
+                    {/* ONLY SHOW TRASH IF INTERVIEW CANNOT BE CANCELLED */}
+                    {(() => {
+                      const timeUntilStart = new Date(int.scheduled_at).getTime() - Date.now();
+                      const isCancelable = ['pending', 'active', 'incomplete'].includes(int.status) && 
+                                           (!int.expires_at || new Date() <= new Date(int.expires_at)) && 
+                                           timeUntilStart > 15 * 60 * 1000;
+                      
+                      if (!isCancelable) {
+                        return (
+                          <button
+                            onClick={() => setDeleteConfirmId(int.id)}
+                            title="Remove from Dashboard"
+                            className="p-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 rounded-lg transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
+
                     <button
                       onClick={() => loadDetails(int.id)}
                       className="px-5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white rounded-lg transition-all text-sm font-medium inline-flex items-center"
@@ -1410,6 +1457,39 @@ export function Dashboard() {
           </tbody>
         </table>
       </div>
+
+      {/* DELETE CONFIRMATION MODAL */}
+      {deleteConfirmId && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in">
+          <div className="bg-zinc-950 border border-red-500/20 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95">
+            <div className="p-6 text-center">
+              <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/20">
+                <Trash2 className="w-8 h-8 text-red-400" />
+              </div>
+              <h3 className="text-xl font-bold text-white mb-2">Remove Interview?</h3>
+              <p className="text-zinc-400 text-sm leading-relaxed mb-6">
+                Are you sure you want to remove this interview? It will be hidden from your dashboard and the candidate will lose access to the assessment link.
+              </p>
+              <div className="flex space-x-3">
+                <button
+                  onClick={() => setDeleteConfirmId(null)}
+                  disabled={isHiding}
+                  className="flex-1 py-3 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl font-medium transition-colors border border-white/5"
+                >
+                  Go Back
+                </button>
+                <button
+                  onClick={confirmHideInterview}
+                  disabled={isHiding}
+                  className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white rounded-xl font-medium transition-all shadow-[0_0_15px_rgba(220,38,38,0.3)] disabled:opacity-50 flex items-center justify-center"
+                >
+                  {isHiding ? <Loader2 className="w-5 h-5 animate-spin" /> : "Yes, Remove"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
