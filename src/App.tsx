@@ -606,8 +606,9 @@ function ActiveInterviewScreen() {
     duration,
     startedAt,
   } = useInterviewStore();
-  const { speak, isListening, cancelSpeech } = useSpeech();
+  const { speak, isListening, cancelSpeech, liveText } = useSpeech();
   const lastSpokenIndex = useRef(-1);
+  const [captionsEnabled, setCaptionsEnabled] = useState(true);
 
   // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
   useEffect(() => {
@@ -689,97 +690,107 @@ function ActiveInterviewScreen() {
   };
 
   return (
-    <div
-      className={`flex gap-6 h-[80vh] w-full animate-fade-in ${isCodingMode ? "flex-row" : "flex-col max-w-4xl mx-auto"}`}
-    >
-      <div
-        className={`flex flex-col glass-panel rounded-2xl overflow-hidden relative shadow-2xl ${isCodingMode ? "w-[400px] flex-shrink-0" : "w-full h-full"}`}
-      >
-        <div className="absolute top-5 left-6 right-6 flex justify-between items-center z-20">
-          <div className="flex items-center space-x-2 bg-zinc-900/80 px-3 py-1.5 rounded-full border border-zinc-700/50">
-            <div
-              className={`w-2 h-2 rounded-full ${isAiThinking ? "bg-amber-400 animate-pulse" : "bg-emerald-500"}`}
-            ></div>
-            <span className="text-xs font-medium text-zinc-300 uppercase tracking-widest">
+    <div className={`w-full mx-auto transition-all duration-500 ease-in-out flex flex-col lg:flex-row gap-6 ${isCodingMode ? "max-w-[1600px] h-[85vh] min-h-[600px]" : "max-w-3xl h-[75vh] min-h-[550px]"}`}>
+      
+      {/* =========================================
+          1. AI INTERVIEWER CONSOLE (SIDEBAR/MAIN)
+          ========================================= */}
+      <div className={`glass-panel rounded-2xl overflow-hidden shadow-2xl flex flex-col transition-all duration-500 ${isCodingMode ? "w-full lg:w-[380px] xl:w-[420px] shrink-0 h-full" : "w-full h-full"}`}>
+        
+        {/* HEADER: Normal Document Flow (Fixes Overlap) */}
+        <div className="flex justify-between items-center px-6 py-4 border-b border-white/5 bg-black/20 shrink-0">
+          <div className="flex items-center space-x-2 bg-zinc-900/80 px-3 py-1.5 rounded-full border border-zinc-700/50 shadow-sm">
+            <div className={`w-2 h-2 rounded-full ${isAiThinking ? "bg-amber-400 animate-pulse" : "bg-emerald-500"}`}></div>
+            <span className="text-xs font-bold text-zinc-300 uppercase tracking-widest">
               {isAiThinking ? "Processing" : "Live"}
             </span>
           </div>
 
-          {/* Real-time Countdown Timer */}
-          <div
-            className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border ${timeLeft < 120 ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse" : "bg-zinc-900/80 border-zinc-700/50 text-zinc-300"}`}
-          >
+          <div className={`flex items-center space-x-2 px-3 py-1.5 rounded-full border shadow-sm transition-colors ${timeLeft < 120 ? "bg-red-500/10 border-red-500/30 text-red-400 animate-pulse" : "bg-zinc-900/80 border-zinc-700/50 text-zinc-300"}`}>
             <Clock className="w-3.5 h-3.5" />
-            <span className="text-xs font-bold font-mono tracking-wider">
-              {formatTime(timeLeft)}
-            </span>
+            <span className="text-xs font-bold font-mono tracking-wider">{formatTime(timeLeft)}</span>
           </div>
         </div>
-        <div className="flex-1 flex flex-col items-center justify-center p-8 relative z-10 overflow-y-auto custom-scrollbar">
-          <div
-            className={`relative transition-all duration-700 mb-8 ${isAiSpeaking ? "scale-110" : "scale-100"}`}
-          >
-            {isAiSpeaking && (
-              <>
-                <div className="absolute inset-0 bg-indigo-500/20 rounded-full animate-ping scale-[2.0] duration-1000"></div>
-                <div className="absolute inset-0 bg-indigo-500/20 rounded-full animate-ping scale-[1.5] duration-700 delay-150"></div>
-              </>
-            )}
-            <div
-              className={`relative z-10 w-24 h-24 rounded-full flex items-center justify-center border ${isAiSpeaking ? "bg-indigo-500/10 border-indigo-500/50 text-indigo-400 shadow-[0_0_30px_rgba(99,102,241,0.3)]" : "bg-zinc-900 border-zinc-800 text-zinc-600"}`}
-            >
-              {isAiThinking ? (
-                <Loader2 className="w-10 h-10 animate-spin" />
-              ) : (
-                <Volume2 className="w-10 h-10" />
+
+        {/* BODY: Scrollable Safe Area (Prevents Squishing) */}
+        <div className="flex-1 flex flex-col items-center justify-between p-6 overflow-y-auto custom-scrollbar">
+          
+          {/* Module A: Visualizer Frame */}
+          <div className="flex flex-col items-center justify-center w-full min-h-[160px] shrink-0 mb-8 mt-2">
+            <div className={`relative transition-all duration-700 mb-6 ${isAiSpeaking ? "scale-110" : "scale-100"}`}>
+              {isAiSpeaking && (
+                <>
+                  <div className="absolute inset-0 bg-indigo-500/20 rounded-full animate-ping scale-[2.0] duration-1000"></div>
+                  <div className="absolute inset-0 bg-indigo-500/20 rounded-full animate-ping scale-[1.5] duration-700 delay-150"></div>
+                </>
               )}
+              <div className={`relative z-10 w-20 h-20 md:w-22 md:h-22 rounded-full flex items-center justify-center border ${isAiSpeaking ? "bg-indigo-500/10 border-indigo-500/50 text-indigo-400 shadow-[0_0_30px_rgba(99,102,241,0.3)]" : "bg-zinc-900 border-zinc-800 text-zinc-600"}`}>
+                {isAiThinking ? <Loader2 className="w-10 h-10 animate-spin" /> : <Volume2 className="w-8 h-8 md:w-10 md:h-10" />}
+              </div>
             </div>
+            
+            {currentQuestion && !isAiThinking && (
+              <div className="bg-zinc-900/30 border border-indigo-500/10 rounded-xl p-4 max-w-xl text-center shadow-sm animate-fade-in mb-3">
+                <p className="text-zinc-300 text-sm font-medium leading-relaxed italic">"{currentQuestion}"</p>
+              </div>
+            )}
+            
+            <h2 className={`text-xs font-semibold tracking-widest uppercase ${isAiSpeaking ? "text-indigo-400" : isAiThinking ? "text-amber-400" : "text-zinc-500"}`}>
+              {isAiThinking ? "Analyzing response..." : isAiSpeaking ? "Interviewer is speaking" : "System Streaming"}
+            </h2>
           </div>
-          {currentQuestion && !isAiThinking && (
-            <div className="bg-zinc-900/50 border border-indigo-500/20 rounded-xl p-5 mb-8 max-w-xl text-center shadow-lg shadow-indigo-500/5 animate-fade-in">
-              <p className="text-zinc-200 text-lg font-medium leading-relaxed">
-                "{currentQuestion}"
+
+          {/* Module B: Premium Captions Module (Fixed Height) */}
+          <div className="w-full bg-zinc-950/60 border border-white/5 rounded-xl p-4 h-[140px] shrink-0 flex flex-col mb-6 shadow-inner relative">
+            <div className="flex items-center justify-between border-b border-white/5 pb-2 mb-2 shrink-0">
+              <div className="flex items-center space-x-2">
+                <div className={`w-1.5 h-1.5 rounded-full ${isListening && captionsEnabled ? "bg-emerald-500 animate-pulse" : "bg-zinc-600"}`}></div>
+                <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">Live Captions</span>
+              </div>
+              
+              <button 
+                type="button"
+                onClick={() => setCaptionsEnabled(!captionsEnabled)}
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${captionsEnabled ? 'bg-indigo-600' : 'bg-zinc-800'}`}
+              >
+                <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${captionsEnabled ? 'translate-x-4' : 'translate-x-0'}`} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scrollbar">
+              <p className="text-sm font-medium leading-relaxed transition-all duration-300 text-zinc-200">
+                {!captionsEnabled ? (
+                  <span className="text-zinc-600 italic">Captions disabled. Use switch to enable.</span>
+                ) : liveText ? (
+                  liveText
+                ) : isListening ? (
+                  <span className="text-zinc-500 italic">Start speaking to stream transcription...</span>
+                ) : (
+                  <span className="text-zinc-500 italic">Awaiting AI turn complete...</span>
+                )}
               </p>
             </div>
-          )}
-          <h2
-            className={`text-lg font-medium transition-colors tracking-wide ${isAiSpeaking ? "text-indigo-400" : isAiThinking ? "text-amber-400" : "text-zinc-500"}`}
-          >
-            {isAiThinking
-              ? "Analyzing response..."
-              : isAiSpeaking
-                ? "Interviewer is speaking"
-                : "Waiting for your answer..."}
-          </h2>
-          <div
-            className={`mt-8 flex flex-col items-center transition-all duration-500 ${isListening ? "opacity-100 translate-y-0" : "opacity-40 translate-y-2"}`}
-          >
-            <div
-              className={`p-4 rounded-full mb-3 ${isListening ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : "bg-zinc-800/50 text-zinc-500"}`}
-            >
-              {isListening ? (
-                <Mic className="w-6 h-6" />
-              ) : (
-                <MicOff className="w-6 h-6" />
-              )}
+          </div>
+
+          {/* Module C: Microphone State */}
+          <div className={`w-full flex flex-col items-center transition-all duration-500 shrink-0 ${isListening ? "opacity-100" : "opacity-30"}`}>
+            <div className={`p-3 rounded-full mb-1 ${isListening ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.1)]" : "bg-zinc-800/50 text-zinc-500"}`}>
+              {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
             </div>
-            <p className="text-sm font-medium tracking-wide">
-              {isListening
-                ? "Listening... (Pause to submit)"
-                : "Microphone off"}
+            <p className="text-[10px] font-bold tracking-widest text-zinc-400 uppercase">
+              {isListening ? "Mic Transcribing" : "Mic Muted"}
             </p>
           </div>
+
         </div>
-        <div className="bg-zinc-950/80 p-4 flex gap-3 border-t border-white/5 z-10">
+
+        {/* FOOTER: Fixed Bottom Actions */}
+        <div className="bg-zinc-950/80 p-4 flex gap-3 border-t border-white/5 shrink-0">
           <button
             onClick={toggleCodingMode}
             className="flex-1 px-4 py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-zinc-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm"
           >
-            {isCodingMode ? (
-              <LayoutPanelLeft className="w-4 h-4 text-indigo-400" />
-            ) : (
-              <Code2 className="w-4 h-4 text-indigo-400" />
-            )}
+            {isCodingMode ? <LayoutPanelLeft className="w-4 h-4 text-indigo-400" /> : <Code2 className="w-4 h-4 text-indigo-400" />}
             <span>{isCodingMode ? "Close Editor" : "Open Editor"}</span>
           </button>
           <button
@@ -787,12 +798,16 @@ function ActiveInterviewScreen() {
             className="px-6 py-3 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 hover:text-red-300 rounded-xl font-medium transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm"
           >
             <Square className="w-4 h-4 fill-current" />
-            <span>End Interview</span>
+            <span>End</span>
           </button>
         </div>
       </div>
+
+      {/* =========================================
+          2. CODE EDITOR (SIDE PANEL)
+          ========================================= */}
       {isCodingMode && (
-        <div className="flex-1 h-full animate-fade-in rounded-2xl overflow-hidden shadow-2xl border border-white/5">
+        <div className="flex-1 h-full min-h-[500px] animate-fade-in rounded-2xl overflow-hidden shadow-2xl border border-white/5">
           <CodeEditor />
         </div>
       )}

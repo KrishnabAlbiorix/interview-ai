@@ -161,16 +161,29 @@ export default {
 						const data = JSON.parse(event.data as string);
 						if (data.type === "Turn") {
 							if (silenceTimer) clearTimeout(silenceTimer);
-							if (data.transcript && data.turn_order !== undefined) turnsMap.set(data.turn_order, data.transcript);
+							
+							// 1. Save the new chunk of words
+							if (data.transcript && data.turn_order !== undefined) {
+								turnsMap.set(data.turn_order, data.transcript);
+							}
 
+							// 2. Combine all chunks spoken so far into one continuous sentence
+							const accumulatedText = Array.from(turnsMap.entries())
+								.sort((a, b) => a[0] - b[0])
+								.map(entry => entry[1])
+								.join(" ").trim();
+
+							// 3. Send the full, growing sentence to the frontend CC
+							if (accumulatedText) {
+								serverWs.send(JSON.stringify({ type: "LiveTranscript", text: accumulatedText }));
+							}
+
+							// 4. Wait for silence to submit
 							silenceTimer = setTimeout(() => {
-								const finalAnswer = Array.from(turnsMap.entries())
-									.sort((a, b) => a[0] - b[0])
-									.map(entry => entry[1])
-									.join(" ").trim();
-									
-								if (finalAnswer) {
-									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: finalAnswer }));
+								if (accumulatedText) {
+									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: accumulatedText }));
+									// 5. Clear the backend memory for the NEXT question only
+									turnsMap.clear();
 								}
 							}, 5000);
 						}

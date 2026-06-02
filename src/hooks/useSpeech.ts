@@ -8,6 +8,7 @@ const BACKEND_WS_URL = BACKEND_URL.startsWith("https")
 
 export const useSpeech = () => {
   const [isListening, setIsListening] = useState(false);
+  const [liveText, setLiveText] = useState("");
   const { setAiSpeaking, submitCandidateAnswer } = useInterviewStore();
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -181,6 +182,7 @@ export const useSpeech = () => {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
             pendingTextRef.current = data.text;
+            // Removed setLiveText("") so the transcript stays visible
             pauseListening(); 
           } else if (data.type === "InterviewControl" && data.action === "KillSession") {
             useInterviewStore.setState({
@@ -189,6 +191,8 @@ export const useSpeech = () => {
               isAiThinking: false,
             });
             stopListening();
+          } else if (data.type === "LiveTranscript") {
+            setLiveText(data.text); // Capture live streaming text
           }
         } catch (e) {
           // Ignore non-JSON binary frames
@@ -224,54 +228,52 @@ export const useSpeech = () => {
 
   const speak = useCallback(
     (text: string) => {
-      // Unlock the external mic trigger now that the AI has officially participated
       hasAiSpokenRef.current = true;
-
-      // Use pauseListening so AudioContext survives while AI talks
       pauseListening();
-
-      // Cancel any queued/ghost utterances so old onend handlers don't leak
       window.speechSynthesis.cancel();
+      
+      setLiveText(""); // Clear previous transcript when AI starts next turn
 
       const lockId = ++speechLockRef.current;
 
-      setAiSpeaking(true);
-      const utterance = new SpeechSynthesisUtterance(text);
-
-      // Prevent Chrome GC from killing the utterance
-      (window as any)._synthUtterance = utterance;
-
-      const fallbackTimeout = window.setTimeout(() => {
+      // FIX: 150ms delay bypasses the Chrome phantom 'onend' bug caused by cancel()
+      setTimeout(() => {
         if (speechLockRef.current !== lockId) return;
-        console.warn("[Speech] onend dropped. Failsafe mic unlock.");
-        setAiSpeaking(false);
-        // Bypass the gatekeeper and call internal logic directly
-        startListeningInternal();
-      }, Math.max(text.length * 90, 4000));
 
-      utterance.onstart = () => {
-        if (speechLockRef.current !== lockId) return;
         setAiSpeaking(true);
-      };
+        const utterance = new SpeechSynthesisUtterance(text);
+        (window as any)._synthUtterance = utterance;
 
-      utterance.onend = () => {
-        if (speechLockRef.current !== lockId) return;
-        window.clearTimeout(fallbackTimeout);
-        setAiSpeaking(false);
-        // Bypass the gatekeeper and call internal logic directly
-        startListeningInternal();
-      };
+        // More generous fallback timeout in case the AI response is long
+        const fallbackTimeout = window.setTimeout(() => {
+          if (speechLockRef.current !== lockId) return;
+          console.warn("[Speech] onend dropped. Failsafe mic unlock.");
+          setAiSpeaking(false);
+          startListeningInternal();
+        }, Math.max(text.length * 150, 5000));
 
-      utterance.onerror = (e) => {
-        if (speechLockRef.current !== lockId) return;
-        console.error("[Speech] Synthesis error:", e);
-        window.clearTimeout(fallbackTimeout);
-        setAiSpeaking(false);
-        // Bypass the gatekeeper and call internal logic directly
-        startListeningInternal();
-      };
+        utterance.onstart = () => {
+          if (speechLockRef.current !== lockId) return;
+          setAiSpeaking(true);
+        };
 
-      window.speechSynthesis.speak(utterance);
+        utterance.onend = () => {
+          if (speechLockRef.current !== lockId) return;
+          window.clearTimeout(fallbackTimeout);
+          setAiSpeaking(false);
+          startListeningInternal();
+        };
+
+        utterance.onerror = (e) => {
+          if (speechLockRef.current !== lockId) return;
+          console.error("[Speech] Synthesis error:", e);
+          window.clearTimeout(fallbackTimeout);
+          setAiSpeaking(false);
+          startListeningInternal();
+        };
+
+        window.speechSynthesis.speak(utterance);
+      }, 150);
     },
     [setAiSpeaking, pauseListening, startListeningInternal]
   );
@@ -288,5 +290,6 @@ export const useSpeech = () => {
     stopListening,
     cancelSpeech,
     isListening,
+    liveText,
   };
 };
