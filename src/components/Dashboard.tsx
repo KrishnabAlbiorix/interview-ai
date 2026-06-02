@@ -1306,10 +1306,10 @@ export function Dashboard() {
         </button>
       </div>
 
-      <div className="glass-panel rounded-2xl border border-white/10 overflow-hidden">
+      <div className="glass-panel rounded-2xl border border-white/10 relative">
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-white/5 bg-white/5">
+            <tr className="border-b border-white/5 bg-white/5 [&>th:first-child]:rounded-tl-2xl [&>th:last-child]:rounded-tr-2xl">
               <th className="p-5 text-sm font-semibold text-zinc-400 uppercase tracking-wider">
                 Candidate
               </th>
@@ -1348,7 +1348,7 @@ export function Dashboard() {
             {interviews.map((int) => (
               <tr
                 key={int.id}
-                className="hover:bg-white/5 transition-colors group"
+                className="hover:bg-white/5 transition-colors group [&:last-child>td:first-child]:rounded-bl-2xl [&:last-child>td:last-child]:rounded-br-2xl"
               >
                 <td className="p-5">
                   <div className="font-medium text-zinc-200">
