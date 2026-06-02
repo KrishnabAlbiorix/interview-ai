@@ -32,11 +32,10 @@ export function CodeEditor() {
 
     try {
       let outputBuffer = "";
-      
       // Intercept console.log and console.error
       const originalLog = console.log;
       const originalError = console.error;
-      
+
       console.log = (...args) => {
         outputBuffer += args.map(a => typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(" ") + "\n";
       };

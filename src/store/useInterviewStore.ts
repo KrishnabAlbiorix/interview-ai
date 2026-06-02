@@ -26,7 +26,7 @@ interface InterviewState {
   codeOutput: string;
 
   // Actions
-  startSession: (targetInterviewId?: string, duration?: number) => Promise<void>;
+  startSession: (targetInterviewId?: string, duration?: number, email?: string, otp?: string) => Promise<void>;
   submitCandidateAnswer: (text: string, audioBase64?: string) => Promise<void>;
   endSession: () => Promise<void>;
   setAiSpeaking: (isSpeaking: boolean) => void;
@@ -59,10 +59,10 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   language: "javascript",
   codeOutput: "",
 
-  startSession: async (targetInterviewId?: string, duration?: number) => {
+  startSession: async (targetInterviewId?: string, duration?: number, email?: string, otp?: string) => {
     try {
       set({ status: "idle", error: null, isAiThinking: true });
-      const data = await api.startInterview(targetInterviewId);
+      const data = await api.startInterview(targetInterviewId, email, otp);
       
       if (data.status === 'resumed') {
         set({
@@ -94,35 +94,33 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     }
   },
 
-  submitCandidateAnswer: async (text: string, audioBase64?: string) => {
-    const { interviewId, history, clientId } = get();
+  submitCandidateAnswer: async (text: string, base64Audio?: string) => {
+    const { interviewId, clientId, history } = get();
     if (!interviewId) return;
 
+    // Add candidate message to local UI instantly
+    const newMsg: TranscriptMsg = { role: "candidate", content: text };
     set({
-      history: [...history, { role: "candidate", content: text }],
+      history: [...history, newMsg],
       isAiThinking: true,
       error: null,
     });
-    
+
     try {
-      const { response } = await api.sendChat(interviewId, text, audioBase64, clientId || undefined);
+      // Pass the clientId to the secure backend
+      const data = await api.sendMessage(interviewId, text, base64Audio, clientId || undefined);
       
       set((state) => ({
-        history: [...state.history, { role: "ai", content: response }],
+        history: [...state.history, { role: "interviewer", content: data.response }],
         isAiThinking: false,
+        isAiSpeaking: true, // Assuming TTS starts here
       }));
+      
     } catch (error: any) {
       if (error.message === 'SESSION_CONFLICT') {
-        set({
-          error: "Session paused: This assessment is active on another device or tab.",
-          isAiThinking: false,
-          status: "idle" // This forces the active screen to unmount
-        });
+        set({ error: "Session paused: This assessment is active on another device or tab.", isAiThinking: false });
       } else {
-        set({
-          error: error.message || "Failed to get AI response",
-          isAiThinking: false,
-        });
+        set({ error: "Failed to send message. Please try again.", isAiThinking: false });
       }
     }
   },
@@ -133,33 +131,33 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   },
 
   submitCode: async (code: string, output: string) => {
-    set({ isCodingMode: false });
-    const { interviewId, clientId } = get();
+    set({ isCodingMode: false, isAiThinking: true });
+    const { interviewId, clientId, language } = get();
 
     if (interviewId) {
-      fetch(`${import.meta.env.VITE_BACKEND_URL}/api/code/${interviewId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ language: 'javascript', code, output, clientId })
-      }).then(async (res) => {
-          if (res.status === 409) {
-             set({ error: "Session paused: This assessment is active on another device or tab.", status: "idle" });
-          }
-      }).catch(console.error);
+      try {
+        await api.submitCode(interviewId, language, code, output, clientId || undefined);
+      } catch (error: any) {
+        if (error.message === 'SESSION_CONFLICT') {
+          set({ error: "Session paused: This assessment is active on another device or tab.", status: "idle" });
+        } else {
+          console.error("Failed to save submission to DB", error);
+        }
+      }
     }
 
-    const codeSubmissionMessage = `I have completed the code. Here is my submission:\n\nCode:\n${code}\n\nExecution Output:\n${output}`;
+    const codeSubmissionMessage = `I have completed the code. Here is my submission:\n\nLanguage: ${language}\n\nCode:\n${code}\n\nExecution Output:\n${output}`;
     get().submitCandidateAnswer(codeSubmissionMessage);
   },
 
   endSession: async () => {
-    const { interviewId } = get();
+    const { interviewId, clientId } = get();
     if (!interviewId) return;
-    
+
     try {
       set({ isAiThinking: true, error: null });
-      const { history } = await api.endInterview(interviewId);
-      
+      const { history } = await api.endInterview(interviewId, clientId || undefined);
+
       set({
         status: "completed",
         history,
@@ -167,7 +165,6 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
         isAiSpeaking: false,
         isMicrophoneActive: false,
       });
-      
     } catch (error: any) {
       set({
         error: error.message || "Failed to end session",

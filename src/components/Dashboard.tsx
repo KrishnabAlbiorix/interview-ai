@@ -366,17 +366,7 @@ export function Dashboard() {
     setInviteForm({ ...inviteForm, date: newDate, time: newTime });
   };
 
-  const handleTimeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newTime = e.target.value;
-    const minRequiredTime = getMinTime(inviteForm.date);
 
-    if (inviteForm.date === minDate && newTime < minRequiredTime) {
-      setTimeError(`For today, time must be after ${minRequiredTime}`);
-    } else {
-      setTimeError("");
-    }
-    setInviteForm({ ...inviteForm, time: newTime });
-  };
 
   const handleClockTimeChange = (newTime: string) => {
     const minRequiredTime = getMinTime(inviteForm.date);

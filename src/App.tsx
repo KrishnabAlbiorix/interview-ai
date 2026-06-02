@@ -297,7 +297,7 @@ function WelcomeScreen({
         interviewData.status === "active" ||
         interviewData.status === "incomplete"
       ) {
-        startSession(targetId || undefined, interviewData?.duration);
+        startSession(targetId || undefined, interviewData?.duration, authForm.email, authForm.otp);
       }
     } else {
       setAuthError("Invalid email or Access PIN. Please try again.");
@@ -557,8 +557,7 @@ function WelcomeScreen({
             const primer = new SpeechSynthesisUtterance(" ");
             primer.volume = 0;
             window.speechSynthesis.speak(primer);
-
-            startSession(targetId || undefined, interviewData?.duration);
+            startSession(targetId || undefined, interviewData?.duration, authForm.email, authForm.otp);
           }}
           disabled={
             isAiThinking ||
@@ -669,14 +668,14 @@ function ActiveInterviewScreen() {
   };
 
   const currentQuestion =
-    [...history].reverse().find((msg) => msg.role === "ai")?.content || "";
+    [...history].reverse().find((msg) => msg.role === "ai" || msg.role === "interviewer")?.content || "";
 
   useEffect(() => {
     const lastMessageIndex = history.length - 1;
     const lastMessage = history[lastMessageIndex];
     if (
       lastMessage &&
-      lastMessage.role === "ai" &&
+      (lastMessage.role === "ai" || lastMessage.role === "interviewer") &&
       lastMessageIndex > lastSpokenIndex.current
     ) {
       lastSpokenIndex.current = lastMessageIndex;

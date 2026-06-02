@@ -1,6 +1,6 @@
 export interface Env {
 	SUPABASE_URL: string;
-	SUPABASE_ANON_KEY: string;
+	SUPABASE_SERVICE_ROLE_KEY: string; // <-- Updated
 	OPENAI_API_KEY: string;
 	ASSEMBLYAI_API_KEY: string;
 	RESEND_API_KEY: string;
@@ -81,7 +81,7 @@ export default {
 		const path = url.pathname;
 
 		try {
-			// ==========================================
+
 			// ROUTE: SECURE BINARY PROXY
 			// ==========================================
 			if (request.method === 'GET' && path === '/api/stream') {
@@ -128,7 +128,7 @@ export default {
 							if (parsed.type === 'ping') {
 								if (interviewId && clientId) {
 									fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-										headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+										headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
 									}).then(res => res.json()).then((data: any) => {
 										// If the lock has been taken by another client, SEVER THE CONNECTION
 										if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
@@ -195,14 +195,14 @@ export default {
 				const interviewId = hbMatch[1];
 				const { clientId } = await request.json().catch(()=>({})) as any;
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
 				});
 				const intData = await intRes.json() as any[];
 				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
 					const newState = { ...intData[0].engine_state, last_heartbeat: new Date().toISOString() };
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ engine_state: newState })
 					});
 				}
@@ -215,7 +215,7 @@ export default {
 				const { clientId } = await request.json().catch(()=>({})) as any;
 				
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,status`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` }
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
 				});
 				const intData = await intRes.json() as any[];
 				
@@ -225,7 +225,7 @@ export default {
 					// Instantly mark as incomplete
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ status: 'incomplete', engine_state: newState })
 					});
 				}
@@ -237,19 +237,32 @@ export default {
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
 				const body = await request.json().catch(() => ({})) as any;
-				const interviewId = body.interviewId;
+				const { interviewId, email, otp } = body;
 				
 				if (!interviewId) throw new Error("Anonymous sessions are disabled.");
+
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
+
 				if (!intData || intData.length === 0) throw new Error("Interview not found");
 				const info = intData[0];
-				
+
+				// --- SMART BACKEND SECURITY GATES ---
 				if (info.status === 'completed') {
 					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
 				}
+				if (info.is_hidden) {
+					return new Response(JSON.stringify({ error: "This interview is no longer available." }), { status: 403, headers: corsHeaders });
+				}
+				if (info.candidate_email.toLowerCase() !== email?.toLowerCase() || info.otp !== otp) {
+					return new Response(JSON.stringify({ error: "Unauthorized: Invalid email or Access PIN." }), { status: 401, headers: corsHeaders });
+				}
+				if (info.scheduled_at && new Date().getTime() < new Date(info.scheduled_at).getTime()) {
+					return new Response(JSON.stringify({ error: "Unauthorized: This interview has not started yet." }), { status: 403, headers: corsHeaders });
+				}
+				// ------------------------------------
 
 				const clientId = crypto.randomUUID();
 				const nowIso = new Date().toISOString();
@@ -274,7 +287,7 @@ export default {
 						// Auto-mark as partially completed since the 5 minute window passed
 						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 							method: 'PATCH',
-							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 							body: JSON.stringify({ status: 'partially_completed' }),
 						});
 						return new Response(JSON.stringify({ 
@@ -290,7 +303,7 @@ export default {
 					
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ status: 'active', engine_state: newState }), // Ensure status goes back to active
 					});
 					
@@ -315,7 +328,7 @@ export default {
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
 				});
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
@@ -339,7 +352,7 @@ export default {
 				const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
 					method: 'POST',
 					headers: { 
-						apikey: env.SUPABASE_ANON_KEY, 
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY, 
 						Authorization: authHeader, 
 						'Content-Type': 'application/json',
 						'Prefer': 'return=representation'
@@ -420,26 +433,36 @@ export default {
 			}
 
 			// ==========================================
-			// ROUTE: CHAT
+			// ROUTE: CHAT WITH AI
 			// ==========================================
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
-				const { transcript, audioBase64, clientId } = (await request.json()) as any;
-				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
+				// Extract clientId along with the standard message payload
+				const { message, base64Audio, clientId } = await request.json().catch(() => ({})) as any;
 
-				// Fetch current state early to verify the lock
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,position,interview_type,technical_format,duration,started_at`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+				// 1. Verify Lock and Status
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
-				const currentState = intData[0]?.engine_state || {};
 				
-				// THE SESSION LOCK CHECK
-				if (currentState.session_client_id && currentState.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				if (!intData || intData.length === 0) {
+					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
+				}
+				if (intData[0].status === 'completed') {
+					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
+				}
+				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
 				}
 
+				const transcript = message;
+				const audioBase64 = base64Audio;
+
+				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
+
+				const currentState = intData[0]?.engine_state || {};
 				let audioUrl = null;
 				if (audioBase64) {
 					try {
@@ -450,7 +473,7 @@ export default {
 
 						const uploadRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
 							method: 'POST',
-							headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'audio/webm' },
+							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
 							body: bytes
 						});
 						if (uploadRes.ok) audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
@@ -516,7 +539,7 @@ export default {
 					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ engine_state: newState }),
 					});
 					await insertMessage(env, interviewId, 'ai', aiSpoken);
@@ -540,10 +563,10 @@ export default {
 			if (request.method === 'POST' && codeMatch) {
 				const interviewId = codeMatch[1];
 				const { language, code, output, clientId } = await request.json() as any;
-				
+
 				// Verify Lock
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
 				const intData = await intRes.json() as any[];
 				if (intData[0]?.engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
@@ -552,7 +575,7 @@ export default {
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
 					method: 'POST',
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({ interview_id: interviewId, language, code, output }),
 				});
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -564,6 +587,24 @@ export default {
 			const endMatch = path.match(/^\/api\/end\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && endMatch) {
 				const interviewId = endMatch[1];
+				const { clientId } = await request.json().catch(() => ({})) as any;
+
+				// 1. Verify Lock and Status
+				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state`, {
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
+				});
+				const intData = await intRes.json() as any[];
+				
+				if (!intData || intData.length === 0) {
+					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
+				}
+				if (intData[0].status === 'completed') {
+					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
+				}
+				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
+
 				const history = await getMessages(env, interviewId);
 				const evalMessages = history.map((msg: any) => ({
 					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
@@ -598,13 +639,13 @@ export default {
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
 				});
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interview_evaluations`, {
 					method: 'POST',
-					headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({
 						interview_id: interviewId,
 						overall_score: parsedEval.overallRating,
@@ -651,7 +692,7 @@ async function insertMessage(env: Env, interviewId: string, speaker: string, con
 
 	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages`, {
 		method: 'POST',
-		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`, 'Content-Type': 'application/json' },
+		headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) throw new Error(`Failed to save message`);
@@ -660,7 +701,7 @@ async function insertMessage(env: Env, interviewId: string, speaker: string, con
 async function getMessages(env: Env, interviewId: string): Promise<any> {
 	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages?interview_id=eq.${interviewId}&order=timestamp.asc`, {
 		method: 'GET',
-		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${env.SUPABASE_ANON_KEY}` },
+		headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 	});
 	if (!res.ok) throw new Error('Failed to fetch messages');
 	return await res.json();
