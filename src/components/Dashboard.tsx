@@ -2,7 +2,141 @@
 // File: ./src/components/Dashboard.tsx
 // ==========================================
 
-import { useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
+
+interface ClockTimePickerProps {
+  value: string; // "HH:MM" format (24h)
+  onChange: (time: string) => void;
+}
+
+function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
+  const [hours, minutes] = value.split(':').map(Number);
+  const [activeMode, setActiveMode] = React.useState<'hours' | 'minutes'>('hours');
+  const [isPm, setIsPm] = React.useState(hours >= 12);
+
+  const displayHours = hours % 12 === 0 ? 12 : hours % 12;
+
+  React.useEffect(() => {
+    setIsPm(hours >= 12);
+  }, [hours]);
+
+  const handleSelectHour = (h: number) => {
+    let newHour = h;
+    if (isPm && h !== 12) newHour += 12;
+    if (!isPm && h === 12) newHour = 0;
+    
+    const formattedHour = String(newHour).padStart(2, '0');
+    const formattedMinute = String(minutes).padStart(2, '0');
+    onChange(`${formattedHour}:${formattedMinute}`);
+    setActiveMode('minutes'); // Automatically switch to minutes after selecting hour
+  };
+
+  const handleSelectMinute = (m: number) => {
+    const finalHour = String(hours).padStart(2, '0');
+    const formattedMinute = String(m).padStart(2, '0');
+    onChange(`${finalHour}:${formattedMinute}`);
+  };
+
+  const toggleAmPm = (pm: boolean) => {
+    setIsPm(pm);
+    let newHour = hours % 12;
+    if (pm && newHour !== 12) newHour += 12;
+    if (!pm && newHour === 12) newHour = 0;
+    onChange(`${String(newHour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`);
+  };
+
+  return (
+    <div className="bg-zinc-900/90 border border-white/10 rounded-2xl p-6 w-[280px] select-none mx-auto shadow-xl">
+      {/* Time Display Header */}
+      <div className="flex items-center justify-center space-x-2 mb-6 text-2xl font-bold tracking-tight">
+        <button
+          type="button"
+          onClick={() => setActiveMode('hours')}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'hours' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+        >
+          {String(displayHours).padStart(2, '0')}
+        </button>
+        <span className="text-zinc-600 animate-pulse">:</span>
+        <button
+          type="button"
+          onClick={() => setActiveMode('minutes')}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'minutes' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+        >
+          {String(minutes).padStart(2, '0')}
+        </button>
+        
+        <div className="flex flex-col ml-3 bg-zinc-950 rounded-lg p-0.5 border border-white/5 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => toggleAmPm(false)}
+            className={`px-2 py-1 rounded ${!isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+          >
+            AM
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleAmPm(true)}
+            className={`px-2 py-1 rounded ${isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+          >
+            PM
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Clock Face Dial */}
+      <div className="relative w-48 h-48 bg-zinc-950/60 rounded-full mx-auto border border-white/5 flex items-center justify-center">
+        {/* Center Point */}
+        <div className="absolute w-2 h-2 bg-indigo-500 rounded-full z-20" />
+        
+        {activeMode === 'hours' ? (
+          // Hours Dial (1 to 12)
+          [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h, i) => {
+            const angle = (i * 30 * Math.PI) / 180;
+            const x = Math.sin(angle) * 72;
+            const y = -Math.cos(angle) * 72;
+            const isSelected = displayHours === h;
+
+            return (
+              <button
+                key={h}
+                type="button"
+                onClick={() => handleSelectHour(h)}
+                style={{ transform: `translate(${x}px, ${y}px)` }}
+                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
+              >
+                {h}
+              </button>
+            );
+          })
+        ) : (
+          // Minutes Dial (Steps of 5)
+          [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m, i) => {
+            const angle = (i * 30 * Math.PI) / 180;
+            const x = Math.sin(angle) * 72;
+            const y = -Math.cos(angle) * 72;
+            const isSelected = Math.floor(minutes / 5) * 5 === m;
+
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => handleSelectMinute(m)}
+                style={{ transform: `translate(${x}px, ${y}px)` }}
+                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
+              >
+                {String(m).padStart(2, '0')}
+              </button>
+            );
+          })
+        )}
+      </div>
+      
+      <p className="text-[10px] text-zinc-500 text-center mt-4 uppercase tracking-wider font-semibold">
+        Selecting {activeMode}
+      </p>
+    </div>
+  );
+}
 import {
   Users,
   Calendar,
@@ -228,6 +362,17 @@ export function Dashboard() {
 
   const handleTimeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newTime = e.target.value;
+    const minRequiredTime = getMinTime(inviteForm.date);
+
+    if (inviteForm.date === minDate && newTime < minRequiredTime) {
+      setTimeError(`For today, time must be after ${minRequiredTime}`);
+    } else {
+      setTimeError("");
+    }
+    setInviteForm({ ...inviteForm, time: newTime });
+  };
+
+  const handleClockTimeChange = (newTime: string) => {
     const minRequiredTime = getMinTime(inviteForm.date);
 
     if (inviteForm.date === minDate && newTime < minRequiredTime) {
@@ -781,16 +926,9 @@ export function Dashboard() {
                       </span>
                     )}
                   </label>
-                  <input
-                    type="time"
-                    min={
-                      inviteForm.date === minDate
-                        ? getMinTime(minDate)
-                        : undefined
-                    }
+                  <ClockTimePicker
                     value={inviteForm.time}
-                    onChange={handleTimeChange}
-                    className={`w-full bg-zinc-900 border rounded-lg px-3 py-2.5 text-zinc-200 outline-none transition-colors ${timeError ? "border-amber-500/50 focus:border-amber-500" : "border-zinc-800 focus:border-indigo-500"}`}
+                    onChange={handleClockTimeChange}
                   />
                   {timeError && (
                     <p className="text-amber-400 text-[11px] mt-1.5 flex items-start">
