@@ -652,6 +652,7 @@ export function Dashboard() {
                     <input
                       required
                       type="text"
+                      list="job-roles"
                       value={inviteForm.position}
                       onChange={(e) =>
                         setInviteForm({
@@ -660,8 +661,113 @@ export function Dashboard() {
                         })
                       }
                       className="w-full bg-zinc-950/50 border border-zinc-800 rounded-xl px-4 py-3 text-zinc-200 outline-none focus:border-indigo-500 transition-colors"
-                      placeholder="e.g. Senior Frontend Engineer"
+                      placeholder="e.g. Senior React Developer"
                     />
+                    <datalist id="job-roles">
+                      
+                      <option value="Software Engineer" />
+                      <option value="Senior Software Engineer" />
+                      <option value="Staff Software Engineer" />
+                      <option value="Principal Engineer" />
+                      <option value="Tech Lead" />
+                      <option value="Engineering Manager" />
+
+                      
+                      <option value="Frontend Engineer" />
+                      <option value="React Developer" />
+                      <option value="Angular Developer" />
+                      <option value="Vue.js Developer" />
+                      <option value="Next.js Developer" />
+                      <option value="Svelte Developer" />
+                      <option value="UI Engineer" />
+                      <option value="Web Developer" />
+                      <option value="HTML/CSS Developer" />
+
+                      
+                      <option value="Backend Engineer" />
+                      <option value="Node.js Developer" />
+                      <option value="Python Developer" />
+                      <option value="Java Developer" />
+                      <option value="Golang Developer" />
+                      <option value="Rust Developer" />
+                      <option value="C++ Engineer" />
+                      <option value="C# / .NET Developer" />
+                      <option value="PHP Developer" />
+                      <option value="Laravel Developer" />
+                      <option value="Ruby on Rails Developer" />
+                      <option value="Django Developer" />
+
+                      
+                      <option value="Full Stack Engineer" />
+                      <option value="MERN Stack Developer" />
+                      <option value="MEAN Stack Developer" />
+                      <option value="LAMP Stack Developer" />
+
+                      
+                      <option value="Mobile Developer" />
+                      <option value="iOS Developer" />
+                      <option value="Android Developer" />
+                      <option value="React Native Developer" />
+                      <option value="Flutter Developer" />
+                      <option value="Swift Developer" />
+                      <option value="Kotlin Developer" />
+
+                      
+                      <option value="Data Scientist" />
+                      <option value="Data Engineer" />
+                      <option value="Machine Learning Engineer" />
+                      <option value="AI Engineer" />
+                      <option value="Data Analyst" />
+                      <option value="Big Data Engineer" />
+                      <option value="Database Administrator (DBA)" />
+                      <option value="NLP Engineer" />
+                      <option value="Computer Vision Engineer" />
+
+                      
+                      <option value="DevOps Engineer" />
+                      <option value="Site Reliability Engineer (SRE)" />
+                      <option value="Cloud Architect" />
+                      <option value="AWS Solutions Architect" />
+                      <option value="Azure Cloud Engineer" />
+                      <option value="GCP Cloud Engineer" />
+                      <option value="Kubernetes Administrator" />
+                      <option value="Platform Engineer" />
+
+                      
+                      <option value="QA Engineer" />
+                      <option value="SDET (Software Development Engineer in Test)" />
+                      <option value="QA Automation Engineer" />
+                      <option value="Manual Tester" />
+                      <option value="Performance Test Engineer" />
+
+                      
+                      <option value="Cybersecurity Analyst" />
+                      <option value="Security Engineer" />
+                      <option value="Penetration Tester" />
+                      <option value="DevSecOps Engineer" />
+
+                      
+                      <option value="Product Manager" />
+                      <option value="Project Manager" />
+                      <option value="Scrum Master" />
+                      <option value="Agile Coach" />
+                      <option value="Business Analyst" />
+
+                      {/* Design */}
+                      <option value="UI/UX Designer" />
+                      <option value="Product Designer" />
+                      <option value="UX Researcher" />
+
+                      
+                      <option value="Blockchain Developer" />
+                      <option value="Smart Contract Engineer" />
+                      <option value="Game Developer (Unity/Unreal)" />
+                      <option value="Embedded Systems Engineer" />
+                      <option value="Salesforce Developer" />
+                      <option value="SAP Consultant" />
+                      <option value="WordPress Developer" />
+                      <option value="Shopify Developer" />
+                    </datalist>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
