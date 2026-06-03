@@ -1,115 +1,82 @@
 -- ==========================================
--- PHASE 2 SCHEMA: Authentication & Ownership
+-- AI INTERVIEW PLATFORM - MASTER SCHEMA
 -- ==========================================
 
--- 1. Drop existing/legacy tables
-drop table if exists public.coding_submissions cascade;
-drop table if exists public.interview_evaluations cascade;
-drop table if exists public.interview_messages cascade;
-drop table if exists public.transcripts cascade;
-drop table if exists public.interviews cascade;
+-- Enable UUID extension
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 2. Create Tables
-
--- Table: interviews
-create table public.interviews (
-    id uuid primary key default uuid_generate_v4(),
-    created_by uuid references auth.users(id) not null,
-    candidate_name text,
-    candidate_email text,
-    position text default 'Software Engineer',
-    interview_type text default 'Technical',
-    difficulty text default 'Medium',
-    duration integer default 15,
-    status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled', 'incomplete', 'partially_completed')),
-    invite_token uuid default uuid_generate_v4(),
-    started_at timestamp with time zone,
-    completed_at timestamp with time zone,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 1. Create Interviews Table
+CREATE TABLE IF NOT EXISTS public.interviews (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    candidate_name TEXT NOT NULL,
+    candidate_email TEXT NOT NULL,
+    position TEXT NOT NULL,
+    interview_type TEXT NOT NULL,
+    technical_format TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    duration INTEGER NOT NULL,
+    scheduled_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ,
+    status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'completed', 'incomplete', 'cancelled')),
+    otp TEXT NOT NULL,
+    engine_state JSONB DEFAULT '{}'::jsonb,
+    is_hidden BOOLEAN DEFAULT false, -- Added for dashboard soft-delete
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: interview_messages (Replaces transcripts)
-create table public.interview_messages (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null,
-    speaker text not null check (speaker in ('ai', 'candidate', 'system')),
-    raw_transcript text,
-    cleaned_transcript text not null,
-    audio_url text,
-    timestamp timestamp with time zone default timezone('utc'::text, now()) not null
+-- 2. Create Interview Messages Table (Transcripts)
+CREATE TABLE IF NOT EXISTS public.interview_messages (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('system', 'ai', 'candidate', 'interviewer')),
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: interview_evaluations (Separated from JSONB column)
-create table public.interview_evaluations (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null unique,
-    overall_score numeric,
-    communication_score numeric,
-    technical_score numeric,
-    coding_score numeric,
-    confidence_score numeric,
-    strengths jsonb,
-    weaknesses jsonb,
-    summary text,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 3. Create Interview Evaluations Table (Scores & Feedback)
+CREATE TABLE IF NOT EXISTS public.interview_evaluations (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    overall_score NUMERIC NOT NULL,
+    strengths TEXT[] DEFAULT '{}',
+    weaknesses TEXT[] DEFAULT '{}',
+    feedback TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: coding_submissions
-create table public.coding_submissions (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null,
-    language text not null,
-    code text not null,
-    output text,
-    passed boolean,
-    score numeric,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 4. Create Coding Submissions Table
+CREATE TABLE IF NOT EXISTS public.coding_submissions (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    code TEXT NOT NULL,
+    output TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. Row Level Security (RLS)
-alter table public.interviews enable row level security;
-alter table public.interview_messages enable row level security;
-alter table public.interview_evaluations enable row level security;
-alter table public.coding_submissions enable row level security;
+-- ==========================================
+-- ROW LEVEL SECURITY (RLS) POLICIES
+-- ==========================================
 
--- Recruiter Policies: Authenticated users can fully manage ONLY their own data
-create policy "Recruiters manage own interviews" 
-    on public.interviews for all to authenticated using (auth.uid() = created_by);
+-- Enable RLS on all tables
+ALTER TABLE public.interviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.interview_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.interview_evaluations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.coding_submissions ENABLE ROW LEVEL SECURITY;
 
-create policy "Recruiters manage own messages" 
-    on public.interview_messages for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+-- Note: All INSERT and UPDATE operations are now securely handled by the 
+-- Cloudflare Worker backend using the SUPABASE_SERVICE_ROLE_KEY.
+-- The frontend is only granted SELECT (Read) access via the Anon key.
 
-create policy "Recruiters manage own evaluations" 
-    on public.interview_evaluations for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+-- Read Policies
+CREATE POLICY "Allow public read access to interviews" 
+    ON public.interviews FOR SELECT USING (true);
 
-create policy "Recruiters manage own coding submissions" 
-    on public.coding_submissions for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+CREATE POLICY "Allow public read access to messages" 
+    ON public.interview_messages FOR SELECT USING (true);
 
--- Candidate/Backend Policies: Allowed for anonymous access to facilitate the interview flow.
-create policy "Allow anonymous read of interviews" on public.interviews for select to anon using (true);
-create policy "Allow anonymous update of interviews" on public.interviews for update to anon using (true);
+CREATE POLICY "Allow public read access to evaluations" 
+    ON public.interview_evaluations FOR SELECT USING (true);
 
-create policy "Allow anonymous read of messages" on public.interview_messages for select to anon using (true);
-create policy "Allow anonymous insert of messages" on public.interview_messages for insert to anon with check (true);
-
-create policy "Allow anonymous insert of evaluations" on public.interview_evaluations for insert to anon with check (true);
-
-create policy "Allow anonymous insert of coding submissions" on public.coding_submissions for insert to anon with check (true);
-
--- 4. Storage Setup
-insert into storage.buckets (id, name, public) 
-values ('recordings', 'recordings', true) 
-on conflict (id) do nothing;
-
-drop policy if exists "Allow public access to recordings" on storage.objects;
-create policy "Allow public access to recordings" 
-on storage.objects for select to anon 
-using ( bucket_id = 'recordings' );
-
-drop policy if exists "Allow anonymous uploads to recordings" on storage.objects;
-create policy "Allow anonymous uploads to recordings" 
-on storage.objects for insert to anon 
-with check ( bucket_id = 'recordings' );
+CREATE POLICY "Allow public read access to coding submissions" 
+    ON public.coding_submissions FOR SELECT USING (true);
