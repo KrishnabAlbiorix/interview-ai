@@ -27,6 +27,14 @@ export const api = {
     return data;
   },
 
+  async uploadAudio(interviewId: string, base64Audio: string, audioId: string): Promise<void> {
+    fetch(`${BACKEND_URL}/api/audio-upload/${interviewId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base64Audio, audioId }),
+    }).catch(() => {}); // Pure fire-and-forget, no awaiting
+  },
+
   async submitCode(interviewId: string, language: string, code: string, output: string, clientId?: string): Promise<{ success: boolean }> {
     const res = await fetch(`${BACKEND_URL}/api/code/${interviewId}`, {
       method: "POST",
@@ -40,13 +48,13 @@ export const api = {
   async sendMessage(
     interviewId: string,
     message: string,
-    base64Audio?: string,
+    audioId?: string,
     clientId?: string
   ): Promise<{ response: string; audio?: string; messageId?: string; voice?: string; audioBase64?: string }> {
     const res = await fetch(`${BACKEND_URL}/api/chat/${interviewId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, base64Audio, clientId }),
+      body: JSON.stringify({ message, audioId, clientId }),
     });
     const data = await res.json();
     if (!res.ok) {

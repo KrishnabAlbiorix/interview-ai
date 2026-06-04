@@ -36,6 +36,7 @@ export const useSpeech = () => {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
+  const pendingAudioIdRef = useRef<string | null>(null);
   // NEW: Keep track of the active microphone stream for proper teardown
   const streamRef = useRef<MediaStream | null>(null);
 
@@ -122,9 +123,15 @@ export const useSpeech = () => {
         reader.readAsDataURL(blob);
         reader.onloadend = () => {
           const base64data = (reader.result as string).split(",")[1];
-          if (pendingTextRef.current) {
-            submitCandidateAnswer(pendingTextRef.current, base64data);
-            pendingTextRef.current = null;
+          // Fire the audio to the detached background route using the tracked ID
+          if (pendingAudioIdRef.current) {
+            const { interviewId } = useInterviewStore.getState();
+            if (interviewId) {
+              import("../services/api").then(({ api }) => {
+                api.uploadAudio(interviewId, base64data, pendingAudioIdRef.current!);
+              });
+            }
+            pendingAudioIdRef.current = null;
           }
         };
       };
@@ -164,8 +171,15 @@ export const useSpeech = () => {
             const { isAiThinking, isAiSpeaking } = useInterviewStore.getState();
             if (isAiThinking || isAiSpeaking) return;
 
-            pendingTextRef.current = data.text;
-            // KILL THE MIC INSTANTLY to free the Bluetooth profile for the AI voice
+            // Generate an ID to link the text and audio without waiting
+            const audioId = Date.now().toString();
+            pendingAudioIdRef.current = audioId;
+            
+            // Fire the text instantly (Process B)
+            submitCandidateAnswer(data.text, audioId);
+            pendingTextRef.current = null;
+            
+            // Stop the mic, triggering the background audio encoding (Process A)
             stopListening();
 
           } else if (data.type === "InterviewControl" && data.action === "KillSession") {

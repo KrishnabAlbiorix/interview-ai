@@ -481,46 +481,18 @@ export default {
 			}
 
 			// ==========================================
-			// ROUTE: CHAT WITH AI
+			// ROUTE: BACKGROUND AUDIO UPLOAD (Fire & Forget)
 			// ==========================================
-			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && chatMatch) {
-				const interviewId = chatMatch[1];
-				// Extract clientId along with the standard message payload
-				const { message, base64Audio, clientId } = await request.json().catch(() => ({})) as any;
-
-				// 1. Verify Lock and Status
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
+			const audioUpMatch = path.match(/^\/api\/audio-upload\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && audioUpMatch) {
+				const interviewId = audioUpMatch[1];
+				const { base64Audio, audioId } = await request.json().catch(() => ({})) as any;
 				
-				if (!intData || intData.length === 0) {
-					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
-				}
-				if (intData[0].status === 'completed') {
-					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
-				}
-				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
-				}
-
-				const transcript = message;
-				const candidateAudioBase64 = base64Audio;
-
-				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
-
-				const currentState = intData[0]?.engine_state || {};
-				let audioUrl = null;
-				
-				if (candidateAudioBase64) {
-					const fileName = `${interviewId}/${Date.now()}.webm`;
-					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
-					
-					// FIX LATENCY: Do not block OpenAI waiting for the audio upload. Fire it into the background.
+				if (base64Audio && audioId) {
 					ctx.waitUntil((async () => {
 						try {
-							const binaryString = atob(candidateAudioBase64);
+							const fileName = `${interviewId}/${audioId}.webm`;
+							const binaryString = atob(base64Audio);
 							const bytes = new Uint8Array(binaryString.length);
 							for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
 
@@ -532,13 +504,47 @@ export default {
 						} catch (e) { console.error("[Backend] Background audio upload error:", e); }
 					})());
 				}
+				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
+			}
 
-				const history = await getMessages(env, interviewId);
+			// ==========================================
+			// ROUTE: CHAT WITH AI
+			// ==========================================
+			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'POST' && chatMatch) {
+				const interviewId = chatMatch[1];
+				const { message, audioId, clientId } = await request.json().catch(() => ({})) as any;
+
+				// PARALLEL EXECUTION: Fetch Interview State and Chat History simultaneously
+				const [intRes, history] = await Promise.all([
+					fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
+					}),
+					getMessages(env, interviewId)
+				]);
+				
+				const intData = await intRes.json() as any[];
+				
+				if (!intData || intData.length === 0) return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
+				if (intData[0].status === 'completed') return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
+				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
+					return new Response(JSON.stringify({ error: 'Unauthorized: Lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+				}
+
+				const transcript = message;
+				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
+
+				// Construct the linked audio URL if the frontend provided an audioId
+				let audioUrl = null;
+				if (audioId) {
+					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${interviewId}/${audioId}.webm`;
+				}
+
+				const currentState = intData[0]?.engine_state || {};
 				const position = intData[0]?.position || "Software Engineer";
 				const interviewType = intData[0]?.interview_type || "Technical";
 				const technicalFormat = intData[0]?.technical_format || "Mix";
 				
-				// Time Awareness Math
 				const startedAt = new Date(intData[0]?.started_at || new Date()).getTime();
 				const durationMinutes = intData[0]?.duration || 15;
 				const elapsedMinutes = (Date.now() - startedAt) / (1000 * 60);
@@ -552,25 +558,13 @@ export default {
 				messages.push({ role: 'user', content: transcript });
 				
 				const systemRules = getSystemPrompt(interviewType, technicalFormat);
-				
 				const pacingDirective = technicalFormat === 'Coding Round Only'
 					? `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If the candidate's input does NOT contain code, they are just thinking out loud. Acknowledge briefly and WAIT. ONLY IF they submitted code and > 8 mins remain, present a BRAND NEW coding problem. ABSOLUTELY NO verbal conceptual questions.`
 					: `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If they are working on a coding problem and just thinking out loud, acknowledge briefly and WAIT. Otherwise, if plenty of time remains, drill deeper into topics or ask new relevant questions. DO NOT end early.`;
 
 				messages.push({
 					role: 'system',
-					content: `${systemRules}
-					
-					CURRENT STATE: ${JSON.stringify(currentState)}
-					ROLE: ${position}
-					TIME REMAINING: ${remainingMinutes} minutes (Total duration: ${durationMinutes}m).
-					
-					DIRECTIVE:
-					1. Analyze the candidate's latest answer or code submission.
-					2. ${pacingDirective}
-					3. Steer towards the wrap-up ONLY IF time is running out (< 3 mins).
-					4. Update 'new_state' object accurately.
-					5. Output valid JSON ONLY.`
+					content: `${systemRules}\n\nCURRENT STATE: ${JSON.stringify(currentState)}\nROLE: ${position}\nTIME REMAINING: ${remainingMinutes} minutes.\n\nDIRECTIVE:\n1. Analyze answer/code.\n2. ${pacingDirective}\n3. Steer to wrap-up if < 3 mins.\n4. Update 'new_state'.\n5. Output JSON ONLY.`
 				});
 
 				const aiResponseJson = await callOpenAI(env, messages, true);

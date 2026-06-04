@@ -23,7 +23,7 @@ interface InterviewState {
 
   // Actions
   startSession: (targetInterviewId?: string, duration?: number, email?: string, otp?: string) => Promise<void>;
-  submitCandidateAnswer: (text: string, audioBase64?: string) => Promise<void>;
+  submitCandidateAnswer: (text: string, audioId?: string) => Promise<void>;
   endSession: () => Promise<void>;
   setAiSpeaking: (isSpeaking: boolean) => void;
   setMicrophoneActive: (isActive: boolean) => void;
@@ -96,7 +96,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     }
   },
 
-  submitCandidateAnswer: async (text: string, base64Audio?: string) => {
+  submitCandidateAnswer: async (text: string, audioId?: string) => {
     const { interviewId, clientId, history } = get();
     if (!interviewId) return;
 
@@ -110,7 +110,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
 
     try {
       // Pass the clientId to the secure backend
-      const data = await api.sendMessage(interviewId, text, base64Audio, clientId || undefined);
+      const data = await api.sendMessage(interviewId, text, audioId, clientId || undefined);
       
       set((state) => ({
         history: [...state.history, { 
