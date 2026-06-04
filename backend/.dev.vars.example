@@ -9,3 +9,5 @@ OPENAI_API_KEY="your_openai_api_key_here"
 ASSEMBLYAI_API_KEY="your_assemblyai_api_key_here"
 
 RESEND_API_KEY="resend_api_key"
+
+DEEPGRAM_API_KEY="deepgram_api_key"

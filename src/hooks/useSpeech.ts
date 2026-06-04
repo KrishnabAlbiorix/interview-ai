@@ -1,10 +1,26 @@
 import { useState, useCallback, useRef } from "react";
 import { useInterviewStore } from "../store/useInterviewStore";
 
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const PROD_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const LOCAL_BACKEND_URL = (import.meta.env.VITE_LOCAL_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const USE_LOCAL = import.meta.env.VITE_USE_LOCAL_BACKEND === "true";
+
+const BACKEND_URL = USE_LOCAL ? LOCAL_BACKEND_URL : PROD_BACKEND_URL;
 const BACKEND_WS_URL = BACKEND_URL.startsWith("https")
   ? BACKEND_URL.replace(/^https/, "wss")
   : BACKEND_URL.replace(/^http/, "ws");
+
+export const unlockAudio = () => {
+  if (!(window as any)._globalAiAudio) {
+    const audio = new Audio();
+    // Play a tiny, silent base64 audio file to prove to the browser that the user interacted
+    audio.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+    audio.play().catch((err) => {
+      console.warn("[Speech] Autoplay unlock failed. User may need to click again.", err);
+    });
+    (window as any)._globalAiAudio = audio;
+  }
+};
 
 export const useSpeech = () => {
   const [isListening, setIsListening] = useState(false);
@@ -20,55 +36,42 @@ export const useSpeech = () => {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
+  // NEW: Keep track of the active microphone stream for proper teardown
+  const streamRef = useRef<MediaStream | null>(null);
 
   // Prevents stale utterance callbacks from firing after we cancel/restart
   const speechLockRef = useRef(0);
+
   
-  // NEW: Gatekeeper to ensure mic stays off until the AI has spoken at least once
-  const hasAiSpokenRef = useRef(false);
+  // NEW: Keep-Alive Pipeline Refs
+  const isMutedRef = useRef(true);
+  const isConnectingRef = useRef(false);
 
   // ==========================================
-  // PAUSE: Stop capture but KEEP AudioContext alive
-  // Called when AI starts speaking
+  // PAUSE: Mute the mic, but KEEP the pipeline alive!
   // ==========================================
   const pauseListening = useCallback(() => {
-    if (pingIntervalRef.current) {
-      window.clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
-    }
-
-    if (processorRef.current) {
-      processorRef.current.disconnect();
-      processorRef.current.onaudioprocess = null;
-      processorRef.current = null;
-    }
-    if (sourceRef.current) {
-      sourceRef.current.disconnect();
-      sourceRef.current = null;
-    }
-
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
-
+    isMutedRef.current = true;
     setIsListening(false);
   }, []);
 
   // ==========================================
-  // STOP: Full teardown (AudioContext + everything)
-  // Called only on fatal error or interview end
+  // STOP: Full teardown (Only on unmount or fatal error)
   // ==========================================
   const stopListening = useCallback(() => {
     pauseListening();
+    isConnectingRef.current = false;
 
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
+    if (pingIntervalRef.current) { window.clearInterval(pingIntervalRef.current); pingIntervalRef.current = null; }
+    if (processorRef.current) { processorRef.current.disconnect(); processorRef.current.onaudioprocess = null; processorRef.current = null; }
+    if (sourceRef.current) { sourceRef.current.disconnect(); sourceRef.current = null; }
+    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") { mediaRecorderRef.current.stop(); }
+    
+    // FIX: Only destroy the microphone tracks when the interview is completely over
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
     }
   }, [pauseListening]);
 
@@ -78,36 +81,37 @@ export const useSpeech = () => {
       const { interviewId, clientId } = useInterviewStore.getState();
       if (!interviewId || !clientId) return;
 
-      const ws = new WebSocket(
-        `${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`
-      );
+      // 1. TRUE BACKGROUND: Only connect exactly ONCE per interview.
+      if (wsRef.current || isConnectingRef.current) return;
+      
+      isConnectingRef.current = true;
+      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
       wsRef.current = ws;
 
-      const wsConnectTimeout = window.setTimeout(() => {
-        if (ws.readyState !== WebSocket.OPEN) {
-          ws.close();
-          setIsListening(false);
-        }
-      }, 8000);
-
       ws.onopen = async () => {
-        window.clearTimeout(wsConnectTimeout);
-        setIsListening(true);
+        isConnectingRef.current = false;
+        // FIX: Ensure UI accurately reflects if the AI is currently talking during startup
+        const { isAiSpeaking } = useInterviewStore.getState();
+        setIsListening(!isAiSpeaking); 
 
         try {
+          // 2. NATIVE AUDIO: Call getUserMedia exactly once. 
+          // echoCancellation: true prevents the AI voice from looping back, keeping audio quality high.
           const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { sampleRate: 16000, channelCount: 1 },
+            audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true }
           });
+          streamRef.current = stream;
 
           audioChunksRef.current = [];
           const mediaRecorder = new MediaRecorder(stream);
           mediaRecorderRef.current = mediaRecorder;
-
+          
           mediaRecorder.ondataavailable = (e) => {
             if (e.data.size > 0) audioChunksRef.current.push(e.data);
           };
 
           mediaRecorder.onstop = () => {
+            // Uploads candidate audio when a turn finishes
             const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
             const reader = new FileReader();
             reader.readAsDataURL(blob);
@@ -118,37 +122,30 @@ export const useSpeech = () => {
                 pendingTextRef.current = null;
               }
             };
-            stream.getTracks().forEach((track) => track.stop());
           };
+          
+          // Start recording the candidate's first turn
           mediaRecorder.start();
 
           let audioContext = audioContextRef.current;
           if (!audioContext || audioContext.state === "closed") {
-            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
-              sampleRate: 16000,
-            });
+            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
             audioContextRef.current = audioContext;
           }
-
-          if (audioContext.state === "suspended") {
-            try {
-              await audioContext.resume();
-            } catch (e) {
-              console.warn("[Speech] AudioContext resume failed:", e);
-            }
-          }
+          if (audioContext.state === "suspended") await audioContext.resume().catch(() => {});
 
           const source = audioContext.createMediaStreamSource(stream);
           sourceRef.current = source;
-
           const processor = audioContext.createScriptProcessor(4096, 1, 1);
           processorRef.current = processor;
 
           source.connect(processor);
           processor.connect(audioContext.destination);
-
+          
           processor.onaudioprocess = (e) => {
             if (ws.readyState === WebSocket.OPEN) {
+              // 3. CONTINUOUS STREAM: Send audio 24/7. NEVER stop or send 0s. 
+              // This keeps VAD perfectly calibrated so first words are NEVER cut off.
               const inputData = e.inputBuffer.getChannelData(0);
               const pcm16 = new Int16Array(inputData.length);
               for (let i = 0; i < inputData.length; i++) {
@@ -158,22 +155,9 @@ export const useSpeech = () => {
             }
           };
 
-          pingIntervalRef.current = window.setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: "ping" }));
-            }
-          }, 20000);
-        } catch (err: any) {
-          console.error("[Speech] Mic access error:", err);
-          let errorMsg = "Microphone access failed. Check browser permissions.";
-          if (err.name === "NotAllowedError") {
-            errorMsg =
-              "Microphone denied. Click the lock icon in the address bar, allow Mic, and refresh.";
-          } else if (err.name === "NotFoundError") {
-            errorMsg = "No microphone detected. Plug one in and refresh.";
-          }
-          useInterviewStore.setState({ error: errorMsg, isAiThinking: false });
-          stopListening();
+        } catch (err) {
+          console.error("[Speech] Mic Access Error:", err);
+          isConnectingRef.current = false;
         }
       };
 
@@ -181,108 +165,115 @@ export const useSpeech = () => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
-            pendingTextRef.current = data.text;
-            // Removed setLiveText("") so the transcript stays visible
-            pauseListening(); 
-          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
-            useInterviewStore.setState({
-              error: "Session paused: opened on another device.",
-              status: "idle",
-              isAiThinking: false,
-            });
-            stopListening();
-          } else if (data.type === "LiveTranscript") {
-            setLiveText(data.text); // Capture live streaming text
-          }
-        } catch (e) {
-          // Ignore non-JSON binary frames
-        }
-      };
+            const { isAiThinking, isAiSpeaking } = useInterviewStore.getState();
+            if (isAiThinking || isAiSpeaking) return; // Block ghost submissions
 
-      ws.onerror = (e) => {
-        console.error("[Speech] WebSocket error:", e);
-        stopListening();
+            pendingTextRef.current = data.text;
+            // Stop recording this turn to trigger the upload
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+              mediaRecorderRef.current.stop();
+            } else {
+              submitCandidateAnswer(data.text);
+              pendingTextRef.current = null;
+            }
+            // Notice: We NO LONGER pause/mute the mic here. It stays alive.
+            
+          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
+            stopListening();
+            window.location.href = "/";
+          } else if (data.type === "LiveTranscript" && data.text) {
+            const { isAiSpeaking, isAiThinking } = useInterviewStore.getState();
+            // Only update UI transcript if the candidate is meant to be speaking
+            if (!isAiSpeaking && !isAiThinking) {
+              setLiveText(data.text);
+            }
+          }
+        } catch (e) {}
       };
 
       ws.onclose = () => {
+        wsRef.current = null;
         setIsListening(false);
+        isConnectingRef.current = false;
       };
-    } catch (err: any) {
-      console.error("[Speech] WS init error:", err);
-      useInterviewStore.setState({
-        error: "Failed to initialize audio stream.",
-        isAiThinking: false,
-      });
-      stopListening();
-    }
-  }, [submitCandidateAnswer, stopListening, pauseListening]);
 
-  // THE GATEKEEPER: Exposed to the rest of the app to block early mic activation
-  const startListening = useCallback(() => {
-    if (!hasAiSpokenRef.current) {
-      console.log("[Speech] Blocked premature mic activation. Waiting for AI to speak first.");
-      return;
+    } catch (error) {
+      console.error("[Speech] Setup Error:", error);
+      isConnectingRef.current = false;
     }
+  }, [setLiveText, setIsListening, submitCandidateAnswer]);
+
+  const startListening = useCallback(() => {
     startListeningInternal();
   }, [startListeningInternal]);
 
   const speak = useCallback(
-    (text: string) => {
-      hasAiSpokenRef.current = true;
-      pauseListening();
-      window.speechSynthesis.cancel();
-      
-      setLiveText(""); // Clear previous transcript when AI starts next turn
-
+    async (text: string, messageId?: string, voiceModel?: string, audioBase64?: string) => {
+      setAiSpeaking(true);
+      setIsListening(false); // Visually update the UI to show it's the AI's turn
       const lockId = ++speechLockRef.current;
 
-      // FIX: 150ms delay bypasses the Chrome phantom 'onend' bug caused by cancel()
-      setTimeout(() => {
+      // FIX: WARM UP THE PIPELINE! 
+      // This was missing. We must trigger the background mic connection when the interview starts.
+      startListeningInternal();
+
+      try {
+        const audio = ((window as any)._globalAiAudio as HTMLAudioElement) || new Audio();
+        (window as any)._globalAiAudio = audio;
+
+        if (audioBase64) {
+          audio.src = `data:audio/mp3;base64,${audioBase64}`;
+        } else {
+          const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+          audio.src = messageId 
+            ? `${BACKEND_URL}/api/audio/${messageId}?voice=${voiceModel || 'aura-2-thalia-en'}`
+            : `${BACKEND_URL}/api/tts?text=${encodeURIComponent(text)}&voice=${voiceModel || 'aura-2-thalia-en'}`;
+          audio.crossOrigin = "anonymous";
+        }
+
+        audio.onended = () => {
+          if (speechLockRef.current !== lockId) return;
+          setAiSpeaking(false);
+          setIsListening(true); // Visually turn the mic back on for the candidate's turn
+
+          // Restart recording for the candidate's next answer
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state === "inactive") {
+            audioChunksRef.current = [];
+            mediaRecorderRef.current.start();
+          }
+        };
+
+        audio.onerror = () => {
+          if (speechLockRef.current !== lockId) return;
+          setAiSpeaking(false);
+          setIsListening(true);
+        };
+
+        try {
+          await audio.play();
+        } catch (playErr: any) {
+          if (playErr.name === 'AbortError') return;
+          throw playErr;
+        }
+      } catch (err) {
+        console.error("[Speech] Audio Error:", err);
         if (speechLockRef.current !== lockId) return;
-
-        setAiSpeaking(true);
-        const utterance = new SpeechSynthesisUtterance(text);
-        (window as any)._synthUtterance = utterance;
-
-        // More generous fallback timeout in case the AI response is long
-        const fallbackTimeout = window.setTimeout(() => {
-          if (speechLockRef.current !== lockId) return;
-          console.warn("[Speech] onend dropped. Failsafe mic unlock.");
-          setAiSpeaking(false);
-          startListeningInternal();
-        }, Math.max(text.length * 150, 5000));
-
-        utterance.onstart = () => {
-          if (speechLockRef.current !== lockId) return;
-          setAiSpeaking(true);
-        };
-
-        utterance.onend = () => {
-          if (speechLockRef.current !== lockId) return;
-          window.clearTimeout(fallbackTimeout);
-          setAiSpeaking(false);
-          startListeningInternal();
-        };
-
-        utterance.onerror = (e) => {
-          if (speechLockRef.current !== lockId) return;
-          console.error("[Speech] Synthesis error:", e);
-          window.clearTimeout(fallbackTimeout);
-          setAiSpeaking(false);
-          startListeningInternal();
-        };
-
-        window.speechSynthesis.speak(utterance);
-      }, 150);
+        setAiSpeaking(false);
+        setIsListening(true);
+      }
     },
-    [setAiSpeaking, pauseListening, startListeningInternal]
+    [setAiSpeaking, setIsListening, startListeningInternal]
   );
 
-  // STABLE cancelSpeech 
   const cancelSpeech = useCallback(() => {
-    window.speechSynthesis.cancel();
+    speechLockRef.current++;
+    const audio = (window as any)._globalAiAudio as HTMLAudioElement;
+    if (audio) {
+      try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) {}
+    }
     stopListening();
   }, [stopListening]);
+
 
   return {
     speak,

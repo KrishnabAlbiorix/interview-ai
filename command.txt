@@ -1,3 +1,4 @@
+# Generate Frontend Codebase (Excluding backend folder)
 find . -type f \
   \( -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.jsx" -o -name "*.mts" -o -name "*.sql" -o -name "*.html" -o -name "*.css" -o -name "package.json" -o -name "tsconfig*.json" -o -name "wrangler.jsonc" -o -name "*.example" \) \
   ! -name "*.d.ts" \
@@ -7,4 +8,17 @@ find . -type f \
   ! -path "*/.wrangler/*" \
   ! -path "*/test/*" \
   ! -path "*/.git/*" \
-  -exec sh -c 'printf "\n\n// ==========================================\n// File: %s\n// ==========================================\n\n" "$1"; cat "$1"' _ {} \; > true_codebase.txt
+  ! -path "./backend/*" \
+  -exec sh -c 'printf "\n\n// ==========================================\n// File: %s\n// ==========================================\n\n" "$1"; cat "$1"' _ {} \; > frontend_codebase.txt
+
+# Generate Backend Codebase
+find ./backend -type f \
+  \( -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.jsx" -o -name "*.mts" -o -name "*.sql" -o -name "*.html" -o -name "*.css" -o -name "package.json" -o -name "tsconfig*.json" -o -name "wrangler.jsonc" -o -name "*.example" \) \
+  ! -name "*.d.ts" \
+  ! -name "*lock*" \
+  ! -path "*/node_modules/*" \
+  ! -path "*/dist/*" \
+  ! -path "*/.wrangler/*" \
+  ! -path "*/test/*" \
+  ! -path "*/.git/*" \
+  -exec sh -c 'printf "\n\n// ==========================================\n// File: %s\n// ==========================================\n\n" "$1"; cat "$1"' _ {} \; > backend_codebase.txt

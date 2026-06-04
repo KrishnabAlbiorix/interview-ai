@@ -1,7 +1,3 @@
-// ==========================================
-// File: ./src/components/Dashboard.tsx
-// ==========================================
-
 import React, { useState, useEffect } from "react";
 
 interface ClockTimePickerProps {
@@ -10,8 +6,10 @@ interface ClockTimePickerProps {
 }
 
 function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
-  const [hours, minutes] = value.split(':').map(Number);
-  const [activeMode, setActiveMode] = React.useState<'hours' | 'minutes'>('hours');
+  const [hours, minutes] = value.split(":").map(Number);
+  const [activeMode, setActiveMode] = React.useState<"hours" | "minutes">(
+    "hours",
+  );
   const [isPm, setIsPm] = React.useState(hours >= 12);
 
   const displayHours = hours % 12 === 0 ? 12 : hours % 12;
@@ -24,16 +22,16 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
     let newHour = h;
     if (isPm && h !== 12) newHour += 12;
     if (!isPm && h === 12) newHour = 0;
-    
-    const formattedHour = String(newHour).padStart(2, '0');
-    const formattedMinute = String(minutes).padStart(2, '0');
+
+    const formattedHour = String(newHour).padStart(2, "0");
+    const formattedMinute = String(minutes).padStart(2, "0");
     onChange(`${formattedHour}:${formattedMinute}`);
-    setActiveMode('minutes'); // Automatically switch to minutes after selecting hour
+    setActiveMode("minutes"); // Automatically switch to minutes after selecting hour
   };
 
   const handleSelectMinute = (m: number) => {
-    const finalHour = String(hours).padStart(2, '0');
-    const formattedMinute = String(m).padStart(2, '0');
+    const finalHour = String(hours).padStart(2, "0");
+    const formattedMinute = String(m).padStart(2, "0");
     onChange(`${finalHour}:${formattedMinute}`);
   };
 
@@ -42,7 +40,9 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
     let newHour = hours % 12;
     if (pm && newHour !== 12) newHour += 12;
     if (!pm && newHour === 12) newHour = 0;
-    onChange(`${String(newHour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`);
+    onChange(
+      `${String(newHour).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`,
+    );
   };
 
   return (
@@ -51,32 +51,32 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
       <div className="flex items-center justify-center space-x-2 mb-6 text-2xl font-bold tracking-tight">
         <button
           type="button"
-          onClick={() => setActiveMode('hours')}
-          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'hours' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+          onClick={() => setActiveMode("hours")}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === "hours" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20" : "text-zinc-400 hover:text-zinc-200"}`}
         >
-          {String(displayHours).padStart(2, '0')}
+          {String(displayHours).padStart(2, "0")}
         </button>
         <span className="text-zinc-600 animate-pulse">:</span>
         <button
           type="button"
-          onClick={() => setActiveMode('minutes')}
-          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'minutes' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+          onClick={() => setActiveMode("minutes")}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === "minutes" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20" : "text-zinc-400 hover:text-zinc-200"}`}
         >
-          {String(minutes).padStart(2, '0')}
+          {String(minutes).padStart(2, "0")}
         </button>
-        
+
         <div className="flex flex-col ml-3 bg-zinc-950 rounded-lg p-0.5 border border-white/5 text-xs font-semibold">
           <button
             type="button"
             onClick={() => toggleAmPm(false)}
-            className={`px-2 py-1 rounded ${!isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+            className={`px-2 py-1 rounded ${!isPm ? "bg-zinc-800 text-indigo-400" : "text-zinc-500 hover:text-zinc-400"}`}
           >
             AM
           </button>
           <button
             type="button"
             onClick={() => toggleAmPm(true)}
-            className={`px-2 py-1 rounded ${isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+            className={`px-2 py-1 rounded ${isPm ? "bg-zinc-800 text-indigo-400" : "text-zinc-500 hover:text-zinc-400"}`}
           >
             PM
           </button>
@@ -87,50 +87,48 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
       <div className="relative w-48 h-48 bg-zinc-950/60 rounded-full mx-auto border border-white/5 flex items-center justify-center">
         {/* Center Point */}
         <div className="absolute w-2 h-2 bg-indigo-500 rounded-full z-20" />
-        
-        {activeMode === 'hours' ? (
-          // Hours Dial (1 to 12)
-          [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h, i) => {
-            const angle = (i * 30 * Math.PI) / 180;
-            const x = Math.sin(angle) * 72;
-            const y = -Math.cos(angle) * 72;
-            const isSelected = displayHours === h;
 
-            return (
-              <button
-                key={h}
-                type="button"
-                onClick={() => handleSelectHour(h)}
-                style={{ transform: `translate(${x}px, ${y}px)` }}
-                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
-              >
-                {h}
-              </button>
-            );
-          })
-        ) : (
-          // Minutes Dial (Steps of 5)
-          [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m, i) => {
-            const angle = (i * 30 * Math.PI) / 180;
-            const x = Math.sin(angle) * 72;
-            const y = -Math.cos(angle) * 72;
-            const isSelected = Math.floor(minutes / 5) * 5 === m;
+        {activeMode === "hours"
+          ? // Hours Dial (1 to 12)
+            [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h, i) => {
+              const angle = (i * 30 * Math.PI) / 180;
+              const x = Math.sin(angle) * 72;
+              const y = -Math.cos(angle) * 72;
+              const isSelected = displayHours === h;
 
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => handleSelectMinute(m)}
-                style={{ transform: `translate(${x}px, ${y}px)` }}
-                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
-              >
-                {String(m).padStart(2, '0')}
-              </button>
-            );
-          })
-        )}
+              return (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => handleSelectHour(h)}
+                  style={{ transform: `translate(${x}px, ${y}px)` }}
+                  className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? "bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 font-black" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
+                >
+                  {h}
+                </button>
+              );
+            })
+          : // Minutes Dial (Steps of 5)
+            [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m, i) => {
+              const angle = (i * 30 * Math.PI) / 180;
+              const x = Math.sin(angle) * 72;
+              const y = -Math.cos(angle) * 72;
+              const isSelected = Math.floor(minutes / 5) * 5 === m;
+
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleSelectMinute(m)}
+                  style={{ transform: `translate(${x}px, ${y}px)` }}
+                  className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? "bg-emerald-500 text-white shadow-lg shadow-emerald-500/30 font-black" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
+                >
+                  {String(m).padStart(2, "0")}
+                </button>
+              );
+            })}
       </div>
-      
+
       <p className="text-[10px] text-zinc-500 text-center mt-4 uppercase tracking-wider font-semibold">
         Selecting {activeMode}
       </p>
@@ -160,6 +158,41 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
+
+const AI_PERSONAS = [
+  {
+    id: "aura-2-asteria-en",
+    name: "Asteria",
+    gender: "Female",
+    description: "Clear, Confident, Knowledgeable",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Asteria&clothing=blazerAndShirt&facialHairProbability=0",
+  },
+  {
+    id: "aura-2-odysseus-en",
+    name: "Odysseus",
+    gender: "Male",
+    description: "Calm, Smooth, Professional",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Odysseus&clothing=blazerAndShirt&facialHairProbability=100",
+  },
+  {
+    id: "aura-2-thalia-en",
+    name: "Thalia",
+    gender: "Female",
+    description: "Energetic, Enthusiastic, Clear",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Thalia&clothing=blazerAndShirt&facialHairProbability=0",
+  },
+  {
+    id: "aura-2-orpheus-en",
+    name: "Orpheus",
+    gender: "Male",
+    description: "Professional, Confident, Trustworthy",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Orpheus&clothing=blazerAndShirt&facialHairProbability=100",
+  },
+];
 
 export function Dashboard() {
   const [interviews, setInterviews] = useState<any[]>([]);
@@ -211,6 +244,7 @@ export function Dashboard() {
     date: minDate,
     time: getMinTime(minDate),
     expiration: "24",
+    interviewer_voice: "aura-2-asteria-en",
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -241,21 +275,29 @@ export function Dashboard() {
         const partialIds: string[] = [];
 
         data.forEach((interview) => {
-          if (interview.status === "active" || interview.status === "incomplete") {
+          if (
+            interview.status === "active" ||
+            interview.status === "incomplete"
+          ) {
             const lastHb = interview.engine_state?.last_heartbeat;
-            
+
             if (!lastHb) {
-              if (interview.status === "active") incompleteIds.push(interview.id);
+              if (interview.status === "active")
+                incompleteIds.push(interview.id);
             } else {
               const lastHbTime = new Date(lastHb).getTime();
               const diff = now - lastHbTime;
-              
+
               // If disconnected for > 15 mins (900000 ms), mark partially_completed
               if (diff > 900000 && interview.status !== "partially_completed") {
                 partialIds.push(interview.id);
-              } 
+              }
               // If disconnected for > 90 secs (increased for browser throttling), mark incomplete
-              else if (diff > 90000 && diff <= 900000 && interview.status === "active") {
+              else if (
+                diff > 90000 &&
+                diff <= 900000 &&
+                interview.status === "active"
+              ) {
                 incompleteIds.push(interview.id);
               }
             }
@@ -264,29 +306,34 @@ export function Dashboard() {
 
         if (incompleteIds.length > 0 || partialIds.length > 0) {
           if (incompleteIds.length > 0) {
-            await supabase.from("interviews").update({ status: "incomplete" }).in("id", incompleteIds);
+            await supabase
+              .from("interviews")
+              .update({ status: "incomplete" })
+              .in("id", incompleteIds);
           }
           if (partialIds.length > 0) {
-            await supabase.from("interviews").update({ status: "partially_completed" }).in("id", partialIds);
+            await supabase
+              .from("interviews")
+              .update({ status: "partially_completed" })
+              .in("id", partialIds);
           }
-          
+
           const { data: cleanData, error: cleanError } = await supabase
             .from("interviews")
             .select("*, interview_evaluations(overall_score)")
             .neq("is_hidden", true)
             .order("created_at", { ascending: false });
-            
+
           if (!cleanError && cleanData) {
             setInterviews(cleanData);
             return;
           }
         }
       }
-      
+
       // CRITICAL FIX: Ensure state updates if no zombies were found
       setInterviews(data || []);
       // ==========================================
-
     } catch (error) {
       console.error("Error fetching interviews:", error);
     } finally {
@@ -297,7 +344,7 @@ export function Dashboard() {
   useEffect(() => {
     // Initial fetch
     fetchInterviews();
-    
+
     // Auto-poll every 15 seconds to run the Zombie Sweeper and keep the UI perfectly synced
     const intervalId = setInterval(() => {
       fetchInterviews();
@@ -356,17 +403,13 @@ export function Dashboard() {
     let newTime = inviteForm.time;
     if (newDate === minDate && inviteForm.time < minRequiredTime) {
       newTime = minRequiredTime;
-      setTimeError(
-        `Time automatically adjusted to current time.`,
-      );
+      setTimeError(`Time automatically adjusted to current time.`);
     } else {
       setTimeError("");
     }
 
     setInviteForm({ ...inviteForm, date: newDate, time: newTime });
   };
-
-
 
   const handleClockTimeChange = (newTime: string) => {
     const minRequiredTime = getMinTime(inviteForm.date);
@@ -391,7 +434,7 @@ export function Dashboard() {
     if (inviteForm.date === minDate && finalTime < currentMinTime) {
       finalTime = currentMinTime;
       // Update form state silently so the UI reflects the corrected time
-      setInviteForm(prev => ({ ...prev, time: finalTime }));
+      setInviteForm((prev) => ({ ...prev, time: finalTime }));
       setTimeError(""); // Clear any ghost errors
     }
 
@@ -400,10 +443,10 @@ export function Dashboard() {
       // Use the corrected finalTime instead of inviteForm.time
       const scheduledAtDate = new Date(`${inviteForm.date}T${finalTime}`);
       const scheduledAt = scheduledAtDate.toISOString();
-      
+
       // Calculate a beautiful local time string with the Timezone appended (e.g., "May 27, 2026, 12:55 PM (Asia/Kolkata)")
       const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${userTimezone})`;
+      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${userTimezone})`;
 
       // Calculate Expiration
       const expiresAtDate = new Date(scheduledAtDate);
@@ -415,36 +458,46 @@ export function Dashboard() {
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
       const interviewPayload = {
-          created_by: user.id,
-          candidate_name: inviteForm.candidate_name,
-          candidate_email: inviteForm.candidate_email,
-          position: inviteForm.position || "Software Engineer",
-          interview_type: inviteForm.interview_type,
-          technical_format: inviteForm.interview_type === "Technical" ? inviteForm.technical_format : null,
-          difficulty: inviteForm.difficulty,
-          duration: Number(inviteForm.duration),
-          scheduled_at: scheduledAt,
-          expires_at: expiresAt,
-          status: "pending",
-          otp: newOtp,
+        created_by: user.id,
+        candidate_name: inviteForm.candidate_name,
+        candidate_email: inviteForm.candidate_email,
+        position: inviteForm.position || "Software Engineer",
+        interview_type: inviteForm.interview_type,
+        technical_format:
+          inviteForm.interview_type === "Technical"
+            ? inviteForm.technical_format
+            : null,
+        difficulty: inviteForm.difficulty,
+        duration: Number(inviteForm.duration),
+        scheduled_at: scheduledAt,
+        expires_at: expiresAt,
+        status: "pending",
+        otp: newOtp,
+        engine_state: { interviewer_voice: inviteForm.interviewer_voice },
       };
 
       // Get the current Supabase session token to securely authenticate the backend request
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) throw new Error("Authentication token missing. Please sign in again.");
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token)
+        throw new Error("Authentication token missing. Please sign in again.");
 
-      const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`
+      const res = await fetch(
+        `${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            interviewData: interviewPayload,
+            origin: window.location.origin,
+            displayTime: displayTime,
+          }),
         },
-        body: JSON.stringify({
-          interviewData: interviewPayload,
-          origin: window.location.origin,
-          displayTime: displayTime
-        })
-      });
+      );
 
       // Handle non-JSON or error responses gracefully before parsing JSON
       if (!res.ok) {
@@ -465,9 +518,11 @@ export function Dashboard() {
       setGeneratedLink(link);
       setGeneratedOtp(newOtp);
       fetchInterviews();
-      
+
       if (!responseData.emailSent) {
-        alert("The interview was created, but the email failed to send. Check backend logs.");
+        alert(
+          "The interview was created, but the email failed to send. Check backend logs.",
+        );
       }
     } catch (err: any) {
       alert("Error generating link: " + err.message);
@@ -557,6 +612,7 @@ export function Dashboard() {
       date: minDate,
       time: getMinTime(minDate),
       expiration: "24",
+      interviewer_voice: "aura-2-asteria-en",
     });
     setTimeError("");
   };
@@ -664,7 +720,6 @@ export function Dashboard() {
                       placeholder="e.g. Senior React Developer"
                     />
                     <datalist id="job-roles">
-                      
                       <option value="Software Engineer" />
                       <option value="Senior Software Engineer" />
                       <option value="Staff Software Engineer" />
@@ -672,7 +727,6 @@ export function Dashboard() {
                       <option value="Tech Lead" />
                       <option value="Engineering Manager" />
 
-                      
                       <option value="Frontend Engineer" />
                       <option value="React Developer" />
                       <option value="Angular Developer" />
@@ -683,7 +737,6 @@ export function Dashboard() {
                       <option value="Web Developer" />
                       <option value="HTML/CSS Developer" />
 
-                      
                       <option value="Backend Engineer" />
                       <option value="Node.js Developer" />
                       <option value="Python Developer" />
@@ -697,13 +750,11 @@ export function Dashboard() {
                       <option value="Ruby on Rails Developer" />
                       <option value="Django Developer" />
 
-                      
                       <option value="Full Stack Engineer" />
                       <option value="MERN Stack Developer" />
                       <option value="MEAN Stack Developer" />
                       <option value="LAMP Stack Developer" />
 
-                      
                       <option value="Mobile Developer" />
                       <option value="iOS Developer" />
                       <option value="Android Developer" />
@@ -712,7 +763,6 @@ export function Dashboard() {
                       <option value="Swift Developer" />
                       <option value="Kotlin Developer" />
 
-                      
                       <option value="Data Scientist" />
                       <option value="Data Engineer" />
                       <option value="Machine Learning Engineer" />
@@ -723,7 +773,6 @@ export function Dashboard() {
                       <option value="NLP Engineer" />
                       <option value="Computer Vision Engineer" />
 
-                      
                       <option value="DevOps Engineer" />
                       <option value="Site Reliability Engineer (SRE)" />
                       <option value="Cloud Architect" />
@@ -733,20 +782,17 @@ export function Dashboard() {
                       <option value="Kubernetes Administrator" />
                       <option value="Platform Engineer" />
 
-                      
                       <option value="QA Engineer" />
                       <option value="SDET (Software Development Engineer in Test)" />
                       <option value="QA Automation Engineer" />
                       <option value="Manual Tester" />
                       <option value="Performance Test Engineer" />
 
-                      
                       <option value="Cybersecurity Analyst" />
                       <option value="Security Engineer" />
                       <option value="Penetration Tester" />
                       <option value="DevSecOps Engineer" />
 
-                      
                       <option value="Product Manager" />
                       <option value="Project Manager" />
                       <option value="Scrum Master" />
@@ -758,7 +804,6 @@ export function Dashboard() {
                       <option value="Product Designer" />
                       <option value="UX Researcher" />
 
-                      
                       <option value="Blockchain Developer" />
                       <option value="Smart Contract Engineer" />
                       <option value="Game Developer (Unity/Unreal)" />
@@ -808,7 +853,9 @@ export function Dashboard() {
                         >
                           <option value="Mix">Mix (Questions + Coding)</option>
                           <option value="Questions Only">Questions Only</option>
-                          <option value="Coding Round Only">Coding Round Only (No Questions)</option>
+                          <option value="Coding Round Only">
+                            Coding Round Only (No Questions)
+                          </option>
                         </select>
                       </div>
                     )}
@@ -832,6 +879,46 @@ export function Dashboard() {
                         <option value="Senior">Senior</option>
                       </select>
                     </div>
+                  </div>
+                </div>
+
+                {/* AI Persona Section */}
+                <div className="space-y-5">
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">
+                    AI Interviewer Persona
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {AI_PERSONAS.map((persona) => (
+                      <div
+                        key={persona.id}
+                        onClick={() =>
+                          setInviteForm({
+                            ...inviteForm,
+                            interviewer_voice: persona.id,
+                          })
+                        }
+                        className={`cursor-pointer rounded-xl border p-4 transition-all flex flex-col items-center text-center ${
+                          inviteForm.interviewer_voice === persona.id
+                            ? "bg-indigo-600/20 border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.2)]"
+                            : "bg-zinc-950/50 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900"
+                        }`}
+                      >
+                        <img
+                          src={persona.avatar}
+                          alt={persona.name}
+                          className="w-16 h-16 rounded-full mb-3 bg-zinc-800"
+                        />
+                        <h4 className="text-white font-bold text-sm mb-1">
+                          {persona.name}
+                        </h4>
+                        <span className="text-[10px] uppercase tracking-wider text-indigo-400 font-semibold mb-2">
+                          {persona.gender}
+                        </span>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          {persona.description}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
 
@@ -1105,16 +1192,27 @@ export function Dashboard() {
 
                 <div className="flex flex-wrap gap-2 mb-2 mt-2">
                   {(() => {
-                    const isExpired = interview.status === "pending" && interview.expires_at && new Date() > new Date(interview.expires_at);
-                    const displayStatus = isExpired ? "expired" : interview.status;
+                    const isExpired =
+                      interview.status === "pending" &&
+                      interview.expires_at &&
+                      new Date() > new Date(interview.expires_at);
+                    const displayStatus = isExpired
+                      ? "expired"
+                      : interview.status;
                     return (
-                      <span className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
-                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : 
-                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border-blue-500/20" :
-                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border-red-500/20" :
-                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border-zinc-500/20" :
-                        "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                      }`}>
+                      <span
+                        className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
+                          displayStatus === "completed"
+                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                            : displayStatus === "active"
+                              ? "bg-blue-500/10 text-blue-400 border-blue-500/20"
+                              : displayStatus === "cancelled"
+                                ? "bg-red-500/10 text-red-400 border-red-500/20"
+                                : displayStatus === "expired"
+                                  ? "bg-zinc-500/10 text-zinc-400 border-zinc-500/20"
+                                  : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                        }`}
+                      >
                         {displayStatus}
                       </span>
                     );
@@ -1150,60 +1248,78 @@ export function Dashboard() {
                 {interview.expires_at && (
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-zinc-500">Link Expires</span>
-                    <span className="text-zinc-200 font-medium">{new Date(interview.expires_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
+                    <span className="text-zinc-200 font-medium">
+                      {new Date(interview.expires_at).toLocaleString([], {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </span>
                   </div>
                 )}
-                {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
-                  <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
-                    <span className="text-zinc-500">Candidate Access PIN</span>
-                    <span className="text-amber-400 font-mono font-bold tracking-widest text-base">{interview.otp}</span>
-                  </div>
-                )}
+                {["pending", "active", "incomplete"].includes(
+                  interview.status,
+                ) &&
+                  (!interview.expires_at ||
+                    new Date() <= new Date(interview.expires_at)) &&
+                  interview.otp && (
+                    <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
+                      <span className="text-zinc-500">
+                        Candidate Access PIN
+                      </span>
+                      <span className="text-amber-400 font-mono font-bold tracking-widest text-base">
+                        {interview.otp}
+                      </span>
+                    </div>
+                  )}
               </div>
 
-              {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
-                <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
-                  <button
-                    onClick={(e) => copyExistingLink(e, interview.id)}
-                    className="flex items-center justify-center space-x-2 w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors text-sm font-medium"
-                  >
-                    {copiedId === interview.id ? (
-                      <>
-                        <Check className="w-4 h-4 text-emerald-400" />
-                        <span>Link Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <LinkIcon className="w-4 h-4" />
-                        <span>Copy Invite Link</span>
-                      </>
-                    )}
-                  </button>
+              {["pending", "active", "incomplete"].includes(interview.status) &&
+                (!interview.expires_at ||
+                  new Date() <= new Date(interview.expires_at)) && (
+                  <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
+                    <button
+                      onClick={(e) => copyExistingLink(e, interview.id)}
+                      className="flex items-center justify-center space-x-2 w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors text-sm font-medium"
+                    >
+                      {copiedId === interview.id ? (
+                        <>
+                          <Check className="w-4 h-4 text-emerald-400" />
+                          <span>Link Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <LinkIcon className="w-4 h-4" />
+                          <span>Copy Invite Link</span>
+                        </>
+                      )}
+                    </button>
 
-                  {(() => {
-                    const timeUntilStart =
-                      new Date(interview.scheduled_at).getTime() - Date.now();
-                    const isCancelable = timeUntilStart > 15 * 60 * 1000; // strictly greater than 15 mins
+                    {(() => {
+                      const timeUntilStart =
+                        new Date(interview.scheduled_at).getTime() - Date.now();
+                      const isCancelable = timeUntilStart > 15 * 60 * 1000; // strictly greater than 15 mins
 
-                    return isCancelable ? (
-                      <button
-                        onClick={() => handleCancelInterview(interview.id)}
-                        disabled={isCancelling}
-                        className="flex items-center justify-center space-x-2 w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors text-sm font-medium border border-red-500/20 disabled:opacity-50"
-                      >
-                        <XCircle className="w-4 h-4" />
-                        <span>
-                          {isCancelling ? "Cancelling..." : "Cancel Interview"}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="text-center text-xs text-zinc-500 italic mt-1">
-                        Cancellation locked (under 15 mins to start).
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
+                      return isCancelable ? (
+                        <button
+                          onClick={() => handleCancelInterview(interview.id)}
+                          disabled={isCancelling}
+                          className="flex items-center justify-center space-x-2 w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors text-sm font-medium border border-red-500/20 disabled:opacity-50"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>
+                            {isCancelling
+                              ? "Cancelling..."
+                              : "Cancel Interview"}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="text-center text-xs text-zinc-500 italic mt-1">
+                          Cancellation locked (under 15 mins to start).
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
 
               {evalData ? (
                 <div className="space-y-6">
@@ -1424,19 +1540,56 @@ export function Dashboard() {
                 <div className="flex items-center space-x-1.5">
                   <span>Status</span>
                   <Info className="w-3.5 h-3.5 opacity-60 hover:opacity-100 transition-opacity" />
-                  
+
                   {/* Tooltip Legend */}
                   <div className="absolute left-0 top-full mt-2 w-64 bg-zinc-900 border border-white/10 rounded-xl p-4 shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                      <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">Status Guide</h4>
-                      <ul className="space-y-2 text-xs text-zinc-400 normal-case">
-                          <li><strong className="text-blue-400 font-semibold">Active:</strong> Candidate is online.</li>
-                          <li><strong className="text-orange-400 font-semibold">Incomplete:</strong> Candidate disconnected. (5-min rejoin window).</li>
-                          <li><strong className="text-indigo-400 font-semibold">Partially Completed:</strong> Session abandoned. Window expired.</li>
-                          <li><strong className="text-emerald-400 font-semibold">Completed:</strong> Finished successfully.</li>
-                          <li><strong className="text-amber-400 font-semibold">Pending:</strong> Waiting for candidate.</li>
-                          <li><strong className="text-red-400 font-semibold">Cancelled:</strong> Terminated by recruiter.</li>
-                          <li><strong className="text-zinc-400 font-semibold">Expired:</strong> Time window elapsed.</li>
-                      </ul>
+                    <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">
+                      Status Guide
+                    </h4>
+                    <ul className="space-y-2 text-xs text-zinc-400 normal-case">
+                      <li>
+                        <strong className="text-blue-400 font-semibold">
+                          Active:
+                        </strong>{" "}
+                        Candidate is online.
+                      </li>
+                      <li>
+                        <strong className="text-orange-400 font-semibold">
+                          Incomplete:
+                        </strong>{" "}
+                        Candidate disconnected. (5-min rejoin window).
+                      </li>
+                      <li>
+                        <strong className="text-indigo-400 font-semibold">
+                          Partially Completed:
+                        </strong>{" "}
+                        Session abandoned. Window expired.
+                      </li>
+                      <li>
+                        <strong className="text-emerald-400 font-semibold">
+                          Completed:
+                        </strong>{" "}
+                        Finished successfully.
+                      </li>
+                      <li>
+                        <strong className="text-amber-400 font-semibold">
+                          Pending:
+                        </strong>{" "}
+                        Waiting for candidate.
+                      </li>
+                      <li>
+                        <strong className="text-red-400 font-semibold">
+                          Cancelled:
+                        </strong>{" "}
+                        Terminated by recruiter.
+                      </li>
+                      <li>
+                        <strong className="text-zinc-400 font-semibold">
+                          Expired:
+                        </strong>{" "}
+                        Time window elapsed.
+                      </li>
+                    </ul>
                   </div>
                 </div>
               </th>
@@ -1468,57 +1621,83 @@ export function Dashboard() {
                 </td>
                 <td className="p-5">
                   {(() => {
-                    const isExpired = int.status === "pending" && int.expires_at && new Date() > new Date(int.expires_at);
+                    const isExpired =
+                      int.status === "pending" &&
+                      int.expires_at &&
+                      new Date() > new Date(int.expires_at);
                     const displayStatus = isExpired ? "expired" : int.status;
-                    
-                    const formatStatus = (s: string) => s === 'partially_completed' ? 'Partially Completed' : s;
+
+                    const formatStatus = (s: string) =>
+                      s === "partially_completed" ? "Partially Completed" : s;
 
                     return (
-                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
-                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : 
-                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
-                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
-                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
-                        displayStatus === "partially_completed" ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
-                        displayStatus === "incomplete" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
-                        "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                      }`}>
+                      <span
+                        className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
+                          displayStatus === "completed"
+                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                            : displayStatus === "active"
+                              ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
+                              : displayStatus === "cancelled"
+                                ? "bg-red-500/10 text-red-400 border border-red-500/20"
+                                : displayStatus === "expired"
+                                  ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20"
+                                  : displayStatus === "partially_completed"
+                                    ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20"
+                                    : displayStatus === "incomplete"
+                                      ? "bg-orange-500/10 text-orange-400 border border-orange-500/20"
+                                      : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                        }`}
+                      >
                         {formatStatus(displayStatus)}
                       </span>
                     );
                   })()}
                 </td>
                 <td className="p-5">
-                  <div className="text-sm text-zinc-300">{int.interview_type}</div>
+                  <div className="text-sm text-zinc-300">
+                    {int.interview_type}
+                  </div>
                   <div className="text-xs text-zinc-500">{int.difficulty}</div>
                 </td>
                 <td className="p-5 text-sm text-zinc-400 flex items-center">
-                  <Clock className="w-4 h-4 mr-2 opacity-50"/> 
-                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'N/A'}
+                  <Clock className="w-4 h-4 mr-2 opacity-50" />
+                  {int.scheduled_at
+                    ? new Date(int.scheduled_at).toLocaleString([], {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })
+                    : "N/A"}
                 </td>
                 <td className="p-5 text-right">
                   <div className="flex items-center justify-end space-x-3">
-                    {['pending', 'active', 'incomplete'].includes(int.status) && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
-                      <button
-                        onClick={(e) => copyExistingLink(e, int.id)}
-                        title="Copy Invite Link"
-                        className="p-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white rounded-lg transition-colors"
-                      >
-                        {copiedId === int.id ? (
-                          <Check className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <LinkIcon className="w-4 h-4" />
-                        )}
-                      </button>
-                    )}
+                    {["pending", "active", "incomplete"].includes(int.status) &&
+                      (!int.expires_at ||
+                        new Date() <= new Date(int.expires_at)) && (
+                        <button
+                          onClick={(e) => copyExistingLink(e, int.id)}
+                          title="Copy Invite Link"
+                          className="p-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white rounded-lg transition-colors"
+                        >
+                          {copiedId === int.id ? (
+                            <Check className="w-4 h-4 text-emerald-400" />
+                          ) : (
+                            <LinkIcon className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
 
                     {/* ONLY SHOW TRASH IF INTERVIEW CANNOT BE CANCELLED */}
                     {(() => {
-                      const timeUntilStart = new Date(int.scheduled_at).getTime() - Date.now();
-                      const isCancelable = ['pending', 'active', 'incomplete'].includes(int.status) && 
-                                           (!int.expires_at || new Date() <= new Date(int.expires_at)) && 
-                                           timeUntilStart > 15 * 60 * 1000;
-                      
+                      const timeUntilStart =
+                        new Date(int.scheduled_at).getTime() - Date.now();
+                      const isCancelable =
+                        ["pending", "active", "incomplete"].includes(
+                          int.status,
+                        ) &&
+                        (!int.expires_at ||
+                          new Date() <= new Date(int.expires_at)) &&
+                        timeUntilStart > 15 * 60 * 1000;
+
                       if (!isCancelable) {
                         return (
                           <button
@@ -1563,9 +1742,13 @@ export function Dashboard() {
               <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/20">
                 <Trash2 className="w-8 h-8 text-red-400" />
               </div>
-              <h3 className="text-xl font-bold text-white mb-2">Remove Interview?</h3>
+              <h3 className="text-xl font-bold text-white mb-2">
+                Remove Interview?
+              </h3>
               <p className="text-zinc-400 text-sm leading-relaxed mb-6">
-                Are you sure you want to remove this interview? It will be hidden from your dashboard and the candidate will lose access to the assessment link.
+                Are you sure you want to remove this interview? It will be
+                hidden from your dashboard and the candidate will lose access to
+                the assessment link.
               </p>
               <div className="flex space-x-3">
                 <button
@@ -1580,7 +1763,11 @@ export function Dashboard() {
                   disabled={isHiding}
                   className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white rounded-xl font-medium transition-all shadow-[0_0_15px_rgba(220,38,38,0.3)] disabled:opacity-50 flex items-center justify-center"
                 >
-                  {isHiding ? <Loader2 className="w-5 h-5 animate-spin" /> : "Yes, Remove"}
+                  {isHiding ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    "Yes, Remove"
+                  )}
                 </button>
               </div>
             </div>

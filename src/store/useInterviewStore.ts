@@ -1,7 +1,3 @@
-// ==========================================
-// File: react/src/store/useInterviewStore.ts
-// ==========================================
-
 import { create } from "zustand";
 import { api } from "../services/api";
 import type { TranscriptMsg } from "../services/api";
@@ -79,7 +75,13 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
           status: "active",
           interviewId: data.interviewId,
           clientId: data.clientId,
-          history: [{ role: "ai", content: data.greeting }],
+          history: [{ 
+            role: "ai", 
+            content: data.greeting, 
+            messageId: data.messageId, 
+            voice: data.voice,
+            aiAudioBase64: data.audioBase64 // FIX: Store the zero-latency greeting audio
+          }],
           isAiThinking: false,
           duration: duration || 15,
           startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
@@ -111,9 +113,15 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       const data = await api.sendMessage(interviewId, text, base64Audio, clientId || undefined);
       
       set((state) => ({
-        history: [...state.history, { role: "interviewer", content: data.response }],
+        history: [...state.history, { 
+            role: "interviewer", 
+            content: data.response,
+            messageId: data.messageId, 
+            voice: data.voice,         
+            aiAudioBase64: data.audioBase64 // Forward pre-fetched audio to state
+        }],
         isAiThinking: false,
-        isAiSpeaking: true, // Assuming TTS starts here
+        isAiSpeaking: true,
       }));
       
     } catch (error: any) {

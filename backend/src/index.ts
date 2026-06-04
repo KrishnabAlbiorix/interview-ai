@@ -4,6 +4,7 @@ export interface Env {
 	OPENAI_API_KEY: string;
 	ASSEMBLYAI_API_KEY: string;
 	RESEND_API_KEY: string;
+	DEEPGRAM_API_KEY: string;
 }
 
 function getSystemPrompt(interviewType: string, technicalFormat: string) {
@@ -182,10 +183,9 @@ export default {
 							silenceTimer = setTimeout(() => {
 								if (accumulatedText) {
 									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: accumulatedText }));
-									// 5. Clear the backend memory for the NEXT question only
 									turnsMap.clear();
 								}
-							}, 5000);
+							}, 4000);
 						}
 					} catch (e) {
 						console.error("[Proxy] Parse error", e);
@@ -337,17 +337,52 @@ export default {
 				const parsedStart = JSON.parse(cleanJson);
 				const greeting = parsedStart.spoken_response;
 				
-				const initialState = { ...(parsedStart.new_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
-
+				// FIX: Merge the existing engine_state (which contains the recruiter's chosen voice) so it isn't deleted
+				const initialState = { 
+					...(info.engine_state || {}), 
+					...(parsedStart.new_state || {}), 
+					session_client_id: clientId, 
+					last_heartbeat: nowIso 
+				};
+				
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
 					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
 					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
 				});
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
-				await insertMessage(env, interviewId, 'ai', greeting);
-				
-				return new Response(JSON.stringify({ interviewId, status: 'started', greeting, clientId, startedAt: nowIso }), {
+				const aiMessageId = await insertMessage(env, interviewId, 'ai', greeting);
+				const voiceModel = info.engine_state?.interviewer_voice || 'aura-2-thalia-en';
+
+				// FIX: Pre-fetch Base64 audio for the first greeting to eliminate startup delay
+				let audioBase64: string | null = null;
+				try {
+					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
+						method: 'POST',
+						headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ text: greeting })
+					});
+					if (dgRes.ok) {
+						const arrayBuffer = await dgRes.arrayBuffer();
+						const bytes = new Uint8Array(arrayBuffer);
+						let binary = '';
+						for (let i = 0; i < bytes.byteLength; i++) { binary += String.fromCharCode(bytes[i]); }
+						audioBase64 = btoa(binary);
+					}
+				} catch (dgErr) {
+					console.error("Deepgram greeting pre-fetch failed", dgErr);
+				}
+
+				return new Response(JSON.stringify({ 
+					interviewId, 
+					status: 'started', 
+					greeting, 
+					clientId, 
+					startedAt: nowIso,
+					messageId: aiMessageId,
+					voice: voiceModel,
+					audioBase64: audioBase64
+				}), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
 			}
@@ -471,26 +506,31 @@ export default {
 				}
 
 				const transcript = message;
-				const audioBase64 = base64Audio;
+				const candidateAudioBase64 = base64Audio;
 
 				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
 
 				const currentState = intData[0]?.engine_state || {};
 				let audioUrl = null;
-				if (audioBase64) {
-					try {
-						const binaryString = atob(audioBase64);
-						const bytes = new Uint8Array(binaryString.length);
-						for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
-						const fileName = `${interviewId}/${Date.now()}.webm`;
+				
+				if (candidateAudioBase64) {
+					const fileName = `${interviewId}/${Date.now()}.webm`;
+					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
+					
+					// FIX LATENCY: Do not block OpenAI waiting for the audio upload. Fire it into the background.
+					ctx.waitUntil((async () => {
+						try {
+							const binaryString = atob(candidateAudioBase64);
+							const bytes = new Uint8Array(binaryString.length);
+							for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
 
-						const uploadRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
-							method: 'POST',
-							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
-							body: bytes
-						});
-						if (uploadRes.ok) audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
-					} catch (e) { console.error("[Backend] Audio upload error:", e); }
+							await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
+								method: 'POST',
+								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
+								body: bytes
+							});
+						} catch (e) { console.error("[Backend] Background audio upload error:", e); }
+					})());
 				}
 
 				const history = await getMessages(env, interviewId);
@@ -537,6 +577,10 @@ export default {
 				let aiSpoken = "I encountered an error processing your response. Could you please repeat that?";
 				let newState = currentState;
 				let cleanedCandidate = transcript;
+				let audioBase64: string | null = null;
+
+				let voiceModel = currentState.interviewer_voice || 'aura-2-thalia-en';
+				let aiMessageId: string | undefined = undefined;
 
 				try {
 					let cleanJson = aiResponseJson.trim();
@@ -546,27 +590,148 @@ export default {
 					cleanJson = cleanJson.trim();
 					const parsed = JSON.parse(cleanJson);
 					aiSpoken = parsed.spoken_response || aiSpoken;
-					newState = { ...(parsed.new_state || currentState), session_client_id: currentState.session_client_id };
+					// FIX: Truly merge the state to preserve the interviewer_voice selected by the recruiter
+					newState = { 
+						...currentState, 
+						...(parsed.new_state || {}), 
+						session_client_id: currentState.session_client_id,
+						interviewer_voice: currentState.interviewer_voice 
+					};
+					voiceModel = newState.interviewer_voice || 'aura-2-thalia-en';
 
-					// Bypass AI cleaning and use the raw AssemblyAI transcript directly
-					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState }),
-					});
-					await insertMessage(env, interviewId, 'ai', aiSpoken);
+					// NEW: Pre-fetch audio from Deepgram so the frontend gets it instantly with the text
+					try {
+						const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
+							method: 'POST',
+							headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
+							body: JSON.stringify({ text: aiSpoken })
+						});
+						if (dgRes.ok) {
+							const arrayBuffer = await dgRes.arrayBuffer();
+							const bytes = new Uint8Array(arrayBuffer);
+							let binary = '';
+							for (let i = 0; i < bytes.byteLength; i++) { binary += String.fromCharCode(bytes[i]); }
+							audioBase64 = btoa(binary); // Safe Base64 encoding for Worker
+						}
+					} catch (dgErr) {
+						console.error("Deepgram pre-fetch failed", dgErr);
+					}
+
+					// FIX LATENCY: Push all 3 slow database writes to the background.
+					// This allows us to return the Deepgram Base64 to the frontend instantly.
+					ctx.waitUntil((async () => {
+						try {
+							await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
+							await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+								method: 'PATCH',
+								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+								body: JSON.stringify({ engine_state: newState }),
+							});
+							await insertMessage(env, interviewId, 'ai', aiSpoken);
+						} catch (e) { console.error("Background DB Sync Error", e); }
+					})());
 
 				} catch (err) {
 					console.error("Failed to parse AI JSON orchestration", err);
 					console.log("RAW AI RESPONSE:", aiResponseJson);
-					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-					await insertMessage(env, interviewId, 'ai', aiSpoken);
+					ctx.waitUntil((async () => {
+						await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
+						await insertMessage(env, interviewId, 'ai', aiSpoken);
+					})());
 				}
 
-				return new Response(JSON.stringify({ response: aiSpoken }), {
+				return new Response(JSON.stringify({ 
+					response: aiSpoken,
+					messageId: "bg-generated-id", // Frontend plays from Base64 now, ID is not immediately required
+					voice: voiceModel,
+					audioBase64: audioBase64
+				}), {
 					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 				});
+			}
+
+			// ==========================================
+			// ROUTE: STREAM ZERO-LATENCY AUDIO (BUFFERED)
+			// ==========================================
+			const audioMatch = path.match(/^\/api\/audio\/([a-zA-Z0-9-]+)$/);
+			if (request.method === 'GET' && audioMatch) {
+				const messageId = audioMatch[1];
+				const voiceModel = url.searchParams.get('voice') || 'aura-2-thalia-en';
+
+				try {
+					const msgRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages?id=eq.${messageId}&select=cleaned_transcript`, {
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+					});
+					const msgData = await msgRes.json() as any;
+					const text = msgData[0]?.cleaned_transcript;
+
+					if (!text) {
+						return new Response('Message not found', { status: 404, headers: corsHeaders });
+					}
+
+					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
+						method: 'POST',
+						headers: {
+							'Authorization': `Token ${env.DEEPGRAM_API_KEY}`,
+							'Content-Type': 'application/json'
+						},
+						body: JSON.stringify({ text })
+					});
+
+					if (!dgRes.ok) {
+						console.error(`[Worker] Deepgram API Error:`, await dgRes.text());
+						return new Response('TTS Generation Failed', { status: 500, headers: corsHeaders });
+					}
+
+					// FIX: Stream the raw response body directly for Zero-Latency chunked playback
+					return new Response(dgRes.body, {
+						headers: {
+							...corsHeaders,
+							'Content-Type': 'audio/mpeg',
+							'Cache-Control': 'no-store',
+							'Transfer-Encoding': 'chunked'
+						}
+					});
+				} catch (err) {
+					console.error("[Worker] Audio Route Exception:", err);
+					return new Response('Internal Server Error', { status: 500, headers: corsHeaders });
+				}
+			}
+
+			// ==========================================
+			// ROUTE: GENERIC TTS PROXY (For first greeting)
+			// ==========================================
+			const ttsMatch = path.match(/^\/api\/tts$/);
+			if ((request.method === 'POST' || request.method === 'GET') && ttsMatch) {
+				try {
+					let text, voiceModel;
+					if (request.method === 'POST') {
+						const body: any = await request.json();
+						text = body.text;
+						voiceModel = body.voice || 'aura-2-thalia-en';
+					} else {
+						text = url.searchParams.get('text');
+						voiceModel = url.searchParams.get('voice') || 'aura-2-thalia-en';
+					}
+
+					if (!text) return new Response('Missing text', { status: 400, headers: corsHeaders });
+
+					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
+						method: 'POST',
+						headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ text })
+					});
+
+					if (!dgRes.ok) return new Response('TTS Proxy Failed', { status: 500, headers: corsHeaders });
+
+					// STREAM DIRECTLY (Zero Latency)
+					return new Response(dgRes.body, {
+						headers: { ...corsHeaders, 'Content-Type': 'audio/mpeg', 'Transfer-Encoding': 'chunked' }
+					});
+				} catch (err) {
+					console.error("[Worker] TTS Proxy Exception:", err);
+					return new Response('Internal Server Error', { status: 500, headers: corsHeaders });
+				}
 			}
 
 			// ==========================================
@@ -702,13 +867,19 @@ async function insertMessage(env: Env, interviewId: string, speaker: string, con
 	const body: any = { interview_id: interviewId, speaker, cleaned_transcript: content };
 	if (audioUrl) body.audio_url = audioUrl;
 	if (rawTranscript) body.raw_transcript = rawTranscript;
-
 	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages`, {
 		method: 'POST',
-		headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+		headers: { 
+            apikey: env.SUPABASE_SERVICE_ROLE_KEY, 
+            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 
+            'Content-Type': 'application/json',
+            'Prefer': 'return=representation' // ADDED THIS to get the ID back
+        },
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) throw new Error(`Failed to save message`);
+    const data = await res.json() as any;
+    return data[0]?.id; // Returns the UUID of the saved message
 }
 
 async function getMessages(env: Env, interviewId: string): Promise<any> {

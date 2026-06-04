@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useInterviewStore } from "./store/useInterviewStore";
 import { useAuthStore } from "./store/useAuthStore";
-import { useSpeech } from "./hooks/useSpeech";
+import { useSpeech, unlockAudio } from "./hooks/useSpeech";
 import { supabase } from "./lib/supabase";
 import { api } from "./services/api";
 import {
@@ -553,6 +553,7 @@ function WelcomeScreen({
         <button
           onClick={() => {
             // PRIME THE AUDIO ENGINE ONLY
+            unlockAudio();
             window.speechSynthesis.resume();
             const primer = new SpeechSynthesisUtterance(" ");
             primer.volume = 0;
@@ -610,6 +611,15 @@ function ActiveInterviewScreen() {
   const lastSpokenIndex = useRef(-1);
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
 
+  // Auto-scroll ref for the live transcript
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (captionsEnabled && transcriptEndRef.current) {
+      transcriptEndRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [liveText, captionsEnabled]);
+
   // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
   useEffect(() => {
     const currentInterviewId = useInterviewStore.getState().interviewId;
@@ -638,6 +648,9 @@ function ActiveInterviewScreen() {
 
       // Standard cleanup
       api.releaseLock(currentInterviewId, currentClientId);
+      
+      // FIX: Reset spoken index on unmount so Strict Mode remounts can replay the interrupted message
+      lastSpokenIndex.current = -1;
     };
   }, [cancelSpeech]);
 
@@ -680,7 +693,7 @@ function ActiveInterviewScreen() {
       lastMessageIndex > lastSpokenIndex.current
     ) {
       lastSpokenIndex.current = lastMessageIndex;
-      speak(lastMessage.content);
+      speak(lastMessage.content, (lastMessage as any).messageId, (lastMessage as any).voice, (lastMessage as any).aiAudioBase64);
     }
   }, [history, speak]);
 
@@ -769,6 +782,8 @@ function ActiveInterviewScreen() {
                   <span className="text-zinc-500 italic">Awaiting AI turn complete...</span>
                 )}
               </p>
+              {/* Invisible element to anchor the auto-scroll */}
+              <div ref={transcriptEndRef} className="h-1" />
             </div>
           </div>
 

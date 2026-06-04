@@ -1,9 +1,17 @@
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
+const PROD_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const LOCAL_BACKEND_URL = (import.meta.env.VITE_LOCAL_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const USE_LOCAL = import.meta.env.VITE_USE_LOCAL_BACKEND === "true";
+
+const BACKEND_URL = USE_LOCAL ? LOCAL_BACKEND_URL : PROD_BACKEND_URL;
 
 export interface TranscriptMsg {
   role: "system" | "ai" | "candidate" | "interviewer";
   content: string;
   created_at?: string;
+  audioBase64?: string;
+  messageId?: string;
+  voice?: string;
+  aiAudioBase64?: string; // NEW: Holds the pre-fetched AI speech
 }
 
 export const api = {
@@ -34,7 +42,7 @@ export const api = {
     message: string,
     base64Audio?: string,
     clientId?: string
-  ): Promise<{ response: string; audio?: string }> {
+  ): Promise<{ response: string; audio?: string; messageId?: string; voice?: string; audioBase64?: string }> {
     const res = await fetch(`${BACKEND_URL}/api/chat/${interviewId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

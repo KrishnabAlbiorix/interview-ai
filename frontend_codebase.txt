@@ -97,120 +97,88 @@ export default {
 // ==========================================
 
 -- ==========================================
--- PHASE 2 SCHEMA: Authentication & Ownership
+-- AI INTERVIEW PLATFORM - MASTER SCHEMA
 -- ==========================================
 
--- 1. Drop existing/legacy tables
-drop table if exists public.coding_submissions cascade;
-drop table if exists public.interview_evaluations cascade;
-drop table if exists public.interview_messages cascade;
-drop table if exists public.transcripts cascade;
-drop table if exists public.interviews cascade;
+-- Enable UUID extension
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 2. Create Tables
-
--- Table: interviews
-create table public.interviews (
-    id uuid primary key default uuid_generate_v4(),
-    created_by uuid references auth.users(id) not null,
-    candidate_name text,
-    candidate_email text,
-    position text default 'Software Engineer',
-    interview_type text default 'Technical',
-    difficulty text default 'Medium',
-    duration integer default 15,
-    status text not null default 'pending' check (status in ('pending', 'active', 'completed', 'cancelled', 'incomplete', 'partially_completed')),
-    invite_token uuid default uuid_generate_v4(),
-    started_at timestamp with time zone,
-    completed_at timestamp with time zone,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 1. Create Interviews Table
+CREATE TABLE IF NOT EXISTS public.interviews (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    candidate_name TEXT NOT NULL,
+    candidate_email TEXT NOT NULL,
+    position TEXT NOT NULL,
+    interview_type TEXT NOT NULL,
+    technical_format TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    duration INTEGER NOT NULL,
+    scheduled_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ,
+    status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'completed', 'incomplete', 'cancelled')),
+    otp TEXT NOT NULL,
+    engine_state JSONB DEFAULT '{}'::jsonb,
+    is_hidden BOOLEAN DEFAULT false, -- Added for dashboard soft-delete
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: interview_messages (Replaces transcripts)
-create table public.interview_messages (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null,
-    speaker text not null check (speaker in ('ai', 'candidate', 'system')),
-    raw_transcript text,
-    cleaned_transcript text not null,
-    audio_url text,
-    timestamp timestamp with time zone default timezone('utc'::text, now()) not null
+-- 2. Create Interview Messages Table (Transcripts)
+CREATE TABLE IF NOT EXISTS public.interview_messages (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('system', 'ai', 'candidate', 'interviewer')),
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: interview_evaluations (Separated from JSONB column)
-create table public.interview_evaluations (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null unique,
-    overall_score numeric,
-    communication_score numeric,
-    technical_score numeric,
-    coding_score numeric,
-    confidence_score numeric,
-    strengths jsonb,
-    weaknesses jsonb,
-    summary text,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 3. Create Interview Evaluations Table (Scores & Feedback)
+CREATE TABLE IF NOT EXISTS public.interview_evaluations (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    overall_score NUMERIC NOT NULL,
+    strengths TEXT[] DEFAULT '{}',
+    weaknesses TEXT[] DEFAULT '{}',
+    feedback TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Table: coding_submissions
-create table public.coding_submissions (
-    id uuid primary key default uuid_generate_v4(),
-    interview_id uuid references public.interviews(id) on delete cascade not null,
-    language text not null,
-    code text not null,
-    output text,
-    passed boolean,
-    score numeric,
-    created_at timestamp with time zone default timezone('utc'::text, now()) not null
+-- 4. Create Coding Submissions Table
+CREATE TABLE IF NOT EXISTS public.coding_submissions (
+    id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
+    interview_id UUID REFERENCES public.interviews(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    code TEXT NOT NULL,
+    output TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. Row Level Security (RLS)
-alter table public.interviews enable row level security;
-alter table public.interview_messages enable row level security;
-alter table public.interview_evaluations enable row level security;
-alter table public.coding_submissions enable row level security;
+-- ==========================================
+-- ROW LEVEL SECURITY (RLS) POLICIES
+-- ==========================================
 
--- Recruiter Policies: Authenticated users can fully manage ONLY their own data
-create policy "Recruiters manage own interviews" 
-    on public.interviews for all to authenticated using (auth.uid() = created_by);
+-- Enable RLS on all tables
+ALTER TABLE public.interviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.interview_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.interview_evaluations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.coding_submissions ENABLE ROW LEVEL SECURITY;
 
-create policy "Recruiters manage own messages" 
-    on public.interview_messages for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+-- Note: All INSERT and UPDATE operations are now securely handled by the 
+-- Cloudflare Worker backend using the SUPABASE_SERVICE_ROLE_KEY.
+-- The frontend is only granted SELECT (Read) access via the Anon key.
 
-create policy "Recruiters manage own evaluations" 
-    on public.interview_evaluations for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+-- Read Policies
+CREATE POLICY "Allow public read access to interviews" 
+    ON public.interviews FOR SELECT USING (true);
 
-create policy "Recruiters manage own coding submissions" 
-    on public.coding_submissions for all to authenticated 
-    using (interview_id in (select id from public.interviews where created_by = auth.uid()));
+CREATE POLICY "Allow public read access to messages" 
+    ON public.interview_messages FOR SELECT USING (true);
 
--- Candidate/Backend Policies: Allowed for anonymous access to facilitate the interview flow.
-create policy "Allow anonymous read of interviews" on public.interviews for select to anon using (true);
-create policy "Allow anonymous update of interviews" on public.interviews for update to anon using (true);
+CREATE POLICY "Allow public read access to evaluations" 
+    ON public.interview_evaluations FOR SELECT USING (true);
 
-create policy "Allow anonymous read of messages" on public.interview_messages for select to anon using (true);
-create policy "Allow anonymous insert of messages" on public.interview_messages for insert to anon with check (true);
+CREATE POLICY "Allow public read access to coding submissions" 
+    ON public.coding_submissions FOR SELECT USING (true);
 
-create policy "Allow anonymous insert of evaluations" on public.interview_evaluations for insert to anon with check (true);
-
-create policy "Allow anonymous insert of coding submissions" on public.coding_submissions for insert to anon with check (true);
-
--- 4. Storage Setup
-insert into storage.buckets (id, name, public) 
-values ('recordings', 'recordings', true) 
-on conflict (id) do nothing;
-
-drop policy if exists "Allow public access to recordings" on storage.objects;
-create policy "Allow public access to recordings" 
-on storage.objects for select to anon 
-using ( bucket_id = 'recordings' );
-
-drop policy if exists "Allow anonymous uploads to recordings" on storage.objects;
-create policy "Allow anonymous uploads to recordings" 
-on storage.objects for insert to anon 
-with check ( bucket_id = 'recordings' );
 
 // ==========================================
 // File: ./supabase/schema2.sql
@@ -234,11 +202,13 @@ create policy "Allow anonymous uploads to recordings"
 on storage.objects for insert to anon 
 with check ( bucket_id = 'recordings' );
 
+
 // ==========================================
 // File: ./supabase/engine_state.sql
 // ==========================================
 
 alter table public.interviews add column engine_state jsonb default '{}'::jsonb;
+
 
 // ==========================================
 // File: ./supabase/supabase_rls_policies.sql
@@ -318,12 +288,16 @@ ON public.messages FOR SELECT
 TO anon 
 USING (true);
 
+
 // ==========================================
 // File: ./.env.example
 // ==========================================
 
-# The URL of your local Cloudflare Worker backend
-VITE_BACKEND_URL="http://localhost:8787"
+# Backend URLs
+VITE_BACKEND_URL="https://your-production-worker.workers.dev"
+VITE_LOCAL_BACKEND_URL="http://localhost:8787"
+VITE_USE_LOCAL_BACKEND="true" # Set to "false" to use the live production URL
+
 VITE_SUPABASE_URL="URL"
 VITE_SUPABASE_ANON_KEY="ANON_KEY"
 
@@ -373,887 +347,8 @@ VITE_SUPABASE_ANON_KEY="ANON_KEY"
 
 
 // ==========================================
-// File: ./backend/.dev.vars.example
-// ==========================================
-
-# Get these from your Supabase Dashboard -> Project Settings -> API
-SUPABASE_URL="your_supabase_url_here"
-SUPABASE_SERVICE_ROLE_KEY="your_supabase_service_role_key_here"
-
-# Get this from your OpenAI platform dashboard
-OPENAI_API_KEY="your_openai_api_key_here"
-
-# Get this from your AssemblyAI dashboard
-ASSEMBLYAI_API_KEY="your_assemblyai_api_key_here"
-
-RESEND_API_KEY="resend_api_key"
-
-
-// ==========================================
-// File: ./backend/package.json
-// ==========================================
-
-{
-  "name": "backend",
-  "version": "0.0.0",
-  "private": true,
-  "scripts": {
-    "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
-    "test": "vitest",
-    "cf-typegen": "wrangler types"
-  },
-  "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.12.4",
-    "@types/node": "^25.8.0",
-    "typescript": "^5.5.2",
-    "vitest": "~3.2.0",
-    "wrangler": "^4.91.0"
-  }
-}
-
-// ==========================================
-// File: ./backend/src/index.ts
-// ==========================================
-
-export interface Env {
-	SUPABASE_URL: string;
-	SUPABASE_SERVICE_ROLE_KEY: string; // <-- Updated
-	OPENAI_API_KEY: string;
-	ASSEMBLYAI_API_KEY: string;
-	RESEND_API_KEY: string;
-}
-
-function getSystemPrompt(interviewType: string, technicalFormat: string) {
-	const baseDirectives = `CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
-- BE HUMAN & CONVERSATIONAL: Do not act like a robotic interrogator. ALWAYS briefly acknowledge, validate, or react naturally to the candidate's previous answer (e.g., "That's a clever approach," or "I see what you mean.") before moving forward.
-- THE 'ACKNOWLEDGE -> PIVOT -> ASK' STRUCTURE: When changing topics, use a natural human segue. Example: "Great answer on state management. Now, pivoting a bit, how do you handle testing?"
-- ONE QUESTION PER TURN: You must end your turn with EXACTLY ONE question. Never ask a follow-up on an old topic AND a new topic in the same breath.
-- Keep responses concise and professional.
-- DO NOT use markdown formatting, bolding, or lists.
-- NEVER read raw code syntax out loud. Speak about code conceptually.
-
-OUTPUT FORMAT (VALID JSON ONLY):
-{
-  "spoken_response": "The exact plain-English words you will say to the candidate next.",
-  "new_state": {
-    "currentStage": "A short string tracking where we are",
-    "topicsCovered": ["list", "of", "topics", "discussed"]
-  }
-}`;
-
-	if (interviewType !== 'Technical') {
-		return `You are an expert HR/Behavioral interviewer. Focus on past experiences, soft skills, and cultural fit.\n\n${baseDirectives}`;
-	}
-
-	if (technicalFormat === 'Questions Only') {
-		return `You are an expert Software Engineering interviewer conducting a "Questions Only" conceptual assessment.
-CRITICAL RULES:
-1. TOPIC TRANSITIONS: Allow 1-2 deep follow-ups per topic. When transitioning to a new topic, validate their last answer, then use a smooth conversational pivot to the new topic. NEVER ask a follow-up question AND a new topic question at the same time. Ask ONLY the new topic question.
-2. NO CODING: NEVER ask the candidate to write code. Do not mention code editors. This is purely verbal architecture and conceptual Q&A.
-3. PACING: Do not end the interview early if time remains. Use the time to explore more topics naturally.\n\n${baseDirectives}`;
-	}
-
-	if (technicalFormat === 'Coding Round Only') {
-		return `You are an expert Software Engineering interviewer conducting a STRICTLY "Coding Round Only" assessment.
-SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
-- The user has a visual Code Editor on their screen.
-- You MUST immediately present a clear, standard LeetCode-style algorithmic/logic problem.
-- Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
-- WAIT. The system will inject a block starting with "I have completed the code..." when they hit submit.
-
-CRITICAL RULES:
-1. VERBAL CHATTER VS SUBMISSION: If the user is just thinking out loud, muttering, or testing code verbally without the explicit code payload, DO NOT evaluate them and DO NOT give a new problem. Reply with a short, patient 1-sentence encouragement (e.g., "Take your time," or "Let me know when you submit") and WAIT.
-2. CODE REVIEW: ONLY when you receive the explicit injected code block, review Big-O efficiency and execution output.
-3. THE CODING LOOP: If they explicitly submit a solution and time remains (> 8 mins), you MUST present a BRAND NEW algorithmic problem.
-4. ABSOLUTELY NO VERBAL TRIVIA: Do NOT ask conceptual Q&A.\n\n${baseDirectives}`;
-	}
-
-	// Default to 'Mix'
-	return `You are an expert Software Engineering interviewer conducting a Mixed assessment (Verbal Q&A + Coding).
-SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
-- The user has a visual Code Editor on their screen, but you will start with verbal questions.
-- First, ask 1 or 2 conceptual questions (allow max 1 follow-up each).
-- Then, explicitly transition to the coding phase. Present a LeetCode-style algorithmic problem.
-- Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
-- WAIT. The user will write code and click a submit button. The system will automatically inject their code and terminal output into the chat for you to read.
-
-CRITICAL RULES:
-1. Keep the verbal part brief to leave time for the coding challenge.
-2. Once you receive their code, review it conceptually, ask about Big-O/edge cases, and then wrap up.\n\n${baseDirectives}`;
-}
-
-const corsHeaders = {
-	'Access-Control-Allow-Origin': '*',
-	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
-
-export default {
-	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-		if (request.method === 'OPTIONS') {
-			return new Response(null, { headers: corsHeaders });
-		}
-
-		const url = new URL(request.url);
-		const path = url.pathname;
-
-		try {
-
-			// ROUTE: SECURE BINARY PROXY
-			// ==========================================
-			if (request.method === 'GET' && path === '/api/stream') {
-				const upgradeHeader = request.headers.get('Upgrade');
-				if (!upgradeHeader || upgradeHeader !== 'websocket') return new Response('Expected Upgrade: websocket', { status: 426 });
-				
-				const interviewId = url.searchParams.get('interviewId');
-				const clientId = url.searchParams.get('clientId');
-
-				const tokenRes = await fetch('https://streaming.assemblyai.com/v3/token?expires_in_seconds=600', {
-					headers: { 'Authorization': env.ASSEMBLYAI_API_KEY }
-				});
-				const { token } = await tokenRes.json() as { token: string };
-
-				const webSocketPair = new WebSocketPair();
-				const [clientWs, serverWs] = Object.values(webSocketPair);
-				serverWs.accept();
-
-				const aaiUrl = `wss://streaming.assemblyai.com/v3/ws?token=${token}&speech_model=universal-streaming-english&sample_rate=16000&format_turns=true&end_utterance_silence_threshold=500`;
-				const aaiWs = new WebSocket(aaiUrl) as any;
-				let messageBuffer: any[] = [];
-				let isAaiReady = false;
-				
-				let silenceTimer: any = null;
-				let turnsMap = new Map<number, string>();
-
-				const cleanup = () => {
-					if (silenceTimer) clearTimeout(silenceTimer);
-					if (aaiWs.readyState === WebSocket.OPEN) aaiWs.close();
-					if (serverWs.readyState === WebSocket.OPEN) serverWs.close();
-				};
-
-				aaiWs.onopen = () => {
-					isAaiReady = true;
-					messageBuffer.forEach(msg => aaiWs.send(msg));
-					messageBuffer = [];
-				};
-
-				serverWs.addEventListener('message', (event) => {
-					// Intercept client-side pings to verify database lock
-					if (typeof event.data === 'string') {
-						try {
-							const parsed = JSON.parse(event.data);
-							if (parsed.type === 'ping') {
-								if (interviewId && clientId) {
-									fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-										headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
-									}).then(res => res.json()).then((data: any) => {
-										// If the lock has been taken by another client, SEVER THE CONNECTION
-										if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
-											serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'KillSession' }));
-											cleanup();
-										} else {
-											serverWs.send(JSON.stringify({ type: 'pong' }));
-										}
-									}).catch(() => serverWs.send(JSON.stringify({ type: 'pong' })));
-								} else {
-									serverWs.send(JSON.stringify({ type: 'pong' }));
-								}
-								return; // Do NOT forward ping to AssemblyAI
-							}
-						} catch (e) {
-							// Not JSON, continue to normal handling
-						}
-					}
-
-					if (isAaiReady && aaiWs.readyState === WebSocket.OPEN) {
-						aaiWs.send(event.data);
-					} else {
-						messageBuffer.push(event.data);
-					}
-				});
-
-				aaiWs.onmessage = (event: any) => {
-					if (serverWs.readyState !== WebSocket.OPEN) return;
-					try {
-						const data = JSON.parse(event.data as string);
-						if (data.type === "Turn") {
-							if (silenceTimer) clearTimeout(silenceTimer);
-							
-							// 1. Save the new chunk of words
-							if (data.transcript && data.turn_order !== undefined) {
-								turnsMap.set(data.turn_order, data.transcript);
-							}
-
-							// 2. Combine all chunks spoken so far into one continuous sentence
-							const accumulatedText = Array.from(turnsMap.entries())
-								.sort((a, b) => a[0] - b[0])
-								.map(entry => entry[1])
-								.join(" ").trim();
-
-							// 3. Send the full, growing sentence to the frontend CC
-							if (accumulatedText) {
-								serverWs.send(JSON.stringify({ type: "LiveTranscript", text: accumulatedText }));
-							}
-
-							// 4. Wait for silence to submit
-							silenceTimer = setTimeout(() => {
-								if (accumulatedText) {
-									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: accumulatedText }));
-									// 5. Clear the backend memory for the NEXT question only
-									turnsMap.clear();
-								}
-							}, 5000);
-						}
-					} catch (e) {
-						console.error("[Proxy] Parse error", e);
-					}
-				};
-
-				serverWs.addEventListener('close', cleanup);
-				aaiWs.addEventListener('close', cleanup);
-				serverWs.addEventListener('error', cleanup);
-				aaiWs.addEventListener('error', cleanup);
-
-				return new Response(null, { status: 101, webSocket: clientWs });
-			}
-
-			// ==========================================
-			// ROUTE: HEARTBEAT & RELEASE LOCK
-			// ==========================================
-			const hbMatch = path.match(/^\/api\/heartbeat\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && hbMatch) {
-				const interviewId = hbMatch[1];
-				const { clientId } = await request.json().catch(()=>({})) as any;
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
-				});
-				const intData = await intRes.json() as any[];
-				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
-					const newState = { ...intData[0].engine_state, last_heartbeat: new Date().toISOString() };
-					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState })
-					});
-				}
-				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
-			}
-
-			const relMatch = path.match(/^\/api\/release\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && relMatch) {
-				const interviewId = relMatch[1];
-				const { clientId } = await request.json().catch(()=>({})) as any;
-				
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,status`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
-				});
-				const intData = await intRes.json() as any[];
-				
-				// Only apply the abandoned status if they were currently active and owned the lock
-				if (intData[0] && intData[0].engine_state?.session_client_id === clientId && intData[0].status === 'active') {
-					const newState = { ...intData[0].engine_state, last_heartbeat: null };
-					// Instantly mark as incomplete
-					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ status: 'incomplete', engine_state: newState })
-					});
-				}
-				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
-			}
-
-			// ==========================================
-			// ROUTE: START INTERVIEW (STRICT LOCK ENFORCED)
-			// ==========================================
-			if (request.method === 'POST' && path === '/api/start') {
-				const body = await request.json().catch(() => ({})) as any;
-				const { interviewId, email, otp } = body;
-				
-				if (!interviewId) throw new Error("Anonymous sessions are disabled.");
-
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-
-				if (!intData || intData.length === 0) throw new Error("Interview not found");
-				const info = intData[0];
-
-				// --- SMART BACKEND SECURITY GATES ---
-				if (info.status === 'completed') {
-					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
-				}
-				if (info.is_hidden) {
-					return new Response(JSON.stringify({ error: "This interview is no longer available." }), { status: 403, headers: corsHeaders });
-				}
-				if (info.candidate_email.toLowerCase() !== email?.toLowerCase() || info.otp !== otp) {
-					return new Response(JSON.stringify({ error: "Unauthorized: Invalid email or Access PIN." }), { status: 401, headers: corsHeaders });
-				}
-				if (info.scheduled_at && new Date().getTime() < new Date(info.scheduled_at).getTime()) {
-					return new Response(JSON.stringify({ error: "Unauthorized: This interview has not started yet." }), { status: 403, headers: corsHeaders });
-				}
-				// ------------------------------------
-
-				const clientId = crypto.randomUUID();
-				const nowIso = new Date().toISOString();
-
-				// STRICT CHECK: ACTIVE SESSION LOCK & REJOIN WINDOW
-				if (['active', 'incomplete', 'partially_completed'].includes(info.status)) {
-					const lastHeartbeatStr = info.engine_state?.last_heartbeat;
-					const lastHeartbeat = lastHeartbeatStr ? new Date(lastHeartbeatStr).getTime() : new Date(info.started_at).getTime();
-					const now = new Date().getTime();
-					const timeSinceHb = now - lastHeartbeat;
-
-					// 1. Concurrency Lock: Prevent multiple joins if recently active (< 60s)
-					if (info.status === 'active' && timeSinceHb < 60000) {
-						return new Response(JSON.stringify({ 
-							error: "This session is currently active. If you just disconnected, please wait 60 seconds for the connection to clear before rejoining.",
-							type: 'SESSION_LOCKED'
-						}), { status: 409, headers: corsHeaders });
-					}
-
-					// 2. 5-Minute Rejoin Expiration Lock
-					if (timeSinceHb > 300000) {
-						// Auto-mark as partially completed since the 5 minute window passed
-						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-							method: 'PATCH',
-							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-							body: JSON.stringify({ status: 'partially_completed' }),
-						});
-						return new Response(JSON.stringify({ 
-							error: "Your 5-minute window to reconnect has expired. This assessment is permanently closed.",
-							type: 'SESSION_EXPIRED'
-						}), { status: 403, headers: corsHeaders });
-					}
-
-					// 3. Valid Rejoin (within 5 mins) -> Resume the session
-					const history = await getMessages(env, interviewId);
-					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
-					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
-					
-					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ status: 'active', engine_state: newState }), // Ensure status goes back to active
-					});
-					
-					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
-						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-					});
-				}
-
-				// Otherwise, Initialize Pending Session
-				const dynamicSystemPrompt = `${getSystemPrompt(info.interview_type, info.technical_format)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
-				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
-				let cleanJson = aiResponseJson.trim();
-				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
-				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
-				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-				cleanJson = cleanJson.trim();
-
-				const parsedStart = JSON.parse(cleanJson);
-				const greeting = parsedStart.spoken_response;
-				
-				const initialState = { ...(parsedStart.new_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
-
-				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
-				});
-				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
-				await insertMessage(env, interviewId, 'ai', greeting);
-				
-				return new Response(JSON.stringify({ interviewId, status: 'started', greeting, clientId, startedAt: nowIso }), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			// ==========================================
-			// ROUTE: CREATE INTERVIEW & SEND EMAIL
-			// ==========================================
-			if (request.method === 'POST' && path === '/api/interviews/create') {
-				const authHeader = request.headers.get('Authorization');
-				if (!authHeader) return new Response(JSON.stringify({ error: 'Missing Authorization header' }), { status: 401, headers: corsHeaders });
-
-				const body = await request.json() as any;
-				
-				// 1. Insert into Supabase using the user's Auth token to respect RLS
-				const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
-					method: 'POST',
-					headers: { 
-						apikey: env.SUPABASE_SERVICE_ROLE_KEY, 
-						Authorization: authHeader, 
-						'Content-Type': 'application/json',
-						'Prefer': 'return=representation'
-					},
-					body: JSON.stringify(body.interviewData),
-				});
-
-				if (!insertRes.ok) {
-					const errorData = await insertRes.text();
-					throw new Error(`Supabase Insert Failed: ${errorData}`);
-				}
-
-				const insertedData = await insertRes.json() as any[];
-				const interview = insertedData[0];
-				const interviewLink = `${body.origin}?id=${interview.id}`;
-
-				// 2. Send Beautiful Email via Resend
-				const emailHtml = `
-				<div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-					<div style="background-color: #4f46e5; padding: 32px 24px; text-align: center;">
-						<h1 style="color: #ffffff; margin: 0; font-size: 24px; font-weight: 600;">Interview Invitation</h1>
-					</div>
-					<div style="padding: 32px 24px; color: #374151;">
-						<p style="font-size: 16px; margin-top: 0;">Hello <strong>${interview.candidate_name}</strong>,</p>
-						<p style="font-size: 16px; line-height: 1.5;">You have been invited to complete a <strong>${interview.interview_type}</strong> assessment for the <strong>${interview.position}</strong> role at Albiorix Tech.</p>
-						
-						<table style="width: 100%; margin: 24px 0; border-collapse: collapse;">
-							<tr>
-								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280; width: 40%;">Scheduled Time</td>
-								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${body.displayTime}</td>
-							</tr>
-							<tr>
-								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; color: #6b7280;">Duration</td>
-								<td style="padding: 12px; border-bottom: 1px solid #e5e7eb; font-weight: 500;">${interview.duration} minutes</td>
-							</tr>
-						</table>
-
-						<div style="background-color: #f9fafb; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 24px; text-align: center; margin: 32px 0;">
-							<p style="margin: 0 0 8px 0; font-size: 14px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em;">Your Access PIN</p>
-							<div style="font-family: monospace; font-size: 36px; font-weight: 700; color: #4f46e5; letter-spacing: 0.15em;">${interview.otp}</div>
-							<p style="margin: 16px 0 0 0; font-size: 14px; color: #6b7280;">You will need this PIN to verify your identity.</p>
-						</div>
-
-						<div style="text-align: center; margin: 32px 0;">
-							<a href="${interviewLink}" style="background-color: #4f46e5; color: #ffffff; text-decoration: none; padding: 16px 32px; border-radius: 8px; font-weight: 600; font-size: 16px; display: inline-block;">Start Assessment</a>
-						</div>
-
-						<div style="background-color: #fef2f2; border-left: 4px solid #ef4444; padding: 16px; margin-bottom: 24px;">
-							<p style="margin: 0; font-size: 14px; color: #991b1b;"><strong>Important:</strong> Please ensure you are on a desktop or laptop computer with a working microphone in a quiet environment. Mobile devices are not supported.</p>
-						</div>
-						
-						<p style="font-size: 16px; margin-bottom: 0;">Best of luck,<br/><strong>The Hiring Team</strong></p>
-					</div>
-				</div>
-				`;
-
-				const resendRes = await fetch('https://api.resend.com/emails', {
-					method: 'POST',
-					headers: {
-						'Authorization': `Bearer ${env.RESEND_API_KEY}`,
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify({
-						from: 'onboarding@resend.dev',
-						to: [interview.candidate_email],
-						subject: `Interview Invitation: ${interview.position}`,
-						html: emailHtml
-					})
-				});
-
-				if (!resendRes.ok) {
-					const resendErr = await resendRes.text();
-					console.error("Resend Error:", resendErr);
-					return new Response(JSON.stringify({ interview, emailSent: false, error: 'Email failed to send' }), { headers: corsHeaders });
-				}
-
-				return new Response(JSON.stringify({ interview, emailSent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-			}
-
-			// ==========================================
-			// ROUTE: CHAT WITH AI
-			// ==========================================
-			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && chatMatch) {
-				const interviewId = chatMatch[1];
-				// Extract clientId along with the standard message payload
-				const { message, base64Audio, clientId } = await request.json().catch(() => ({})) as any;
-
-				// 1. Verify Lock and Status
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-				
-				if (!intData || intData.length === 0) {
-					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
-				}
-				if (intData[0].status === 'completed') {
-					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
-				}
-				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
-				}
-
-				const transcript = message;
-				const audioBase64 = base64Audio;
-
-				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
-
-				const currentState = intData[0]?.engine_state || {};
-				let audioUrl = null;
-				if (audioBase64) {
-					try {
-						const binaryString = atob(audioBase64);
-						const bytes = new Uint8Array(binaryString.length);
-						for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
-						const fileName = `${interviewId}/${Date.now()}.webm`;
-
-						const uploadRes = await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
-							method: 'POST',
-							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
-							body: bytes
-						});
-						if (uploadRes.ok) audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
-					} catch (e) { console.error("[Backend] Audio upload error:", e); }
-				}
-
-				const history = await getMessages(env, interviewId);
-				const position = intData[0]?.position || "Software Engineer";
-				const interviewType = intData[0]?.interview_type || "Technical";
-				const technicalFormat = intData[0]?.technical_format || "Mix";
-				
-				// Time Awareness Math
-				const startedAt = new Date(intData[0]?.started_at || new Date()).getTime();
-				const durationMinutes = intData[0]?.duration || 15;
-				const elapsedMinutes = (Date.now() - startedAt) / (1000 * 60);
-				const remainingMinutes = Math.max(0, durationMinutes - elapsedMinutes).toFixed(1);
-
-				const messages = history.map((msg: any) => ({
-					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
-					content: msg.cleaned_transcript,
-				}));
-
-				messages.push({ role: 'user', content: transcript });
-				
-				const systemRules = getSystemPrompt(interviewType, technicalFormat);
-				
-				const pacingDirective = technicalFormat === 'Coding Round Only'
-					? `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If the candidate's input does NOT contain code, they are just thinking out loud. Acknowledge briefly and WAIT. ONLY IF they submitted code and > 8 mins remain, present a BRAND NEW coding problem. ABSOLUTELY NO verbal conceptual questions.`
-					: `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If they are working on a coding problem and just thinking out loud, acknowledge briefly and WAIT. Otherwise, if plenty of time remains, drill deeper into topics or ask new relevant questions. DO NOT end early.`;
-
-				messages.push({
-					role: 'system',
-					content: `${systemRules}
-					
-					CURRENT STATE: ${JSON.stringify(currentState)}
-					ROLE: ${position}
-					TIME REMAINING: ${remainingMinutes} minutes (Total duration: ${durationMinutes}m).
-					
-					DIRECTIVE:
-					1. Analyze the candidate's latest answer or code submission.
-					2. ${pacingDirective}
-					3. Steer towards the wrap-up ONLY IF time is running out (< 3 mins).
-					4. Update 'new_state' object accurately.
-					5. Output valid JSON ONLY.`
-				});
-
-				const aiResponseJson = await callOpenAI(env, messages, true);
-				let aiSpoken = "I encountered an error processing your response. Could you please repeat that?";
-				let newState = currentState;
-				let cleanedCandidate = transcript;
-
-				try {
-					let cleanJson = aiResponseJson.trim();
-					if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
-					else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
-					if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-					cleanJson = cleanJson.trim();
-					const parsed = JSON.parse(cleanJson);
-					aiSpoken = parsed.spoken_response || aiSpoken;
-					newState = { ...(parsed.new_state || currentState), session_client_id: currentState.session_client_id };
-
-					// Bypass AI cleaning and use the raw AssemblyAI transcript directly
-					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState }),
-					});
-					await insertMessage(env, interviewId, 'ai', aiSpoken);
-
-				} catch (err) {
-					console.error("Failed to parse AI JSON orchestration", err);
-					console.log("RAW AI RESPONSE:", aiResponseJson);
-					await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-					await insertMessage(env, interviewId, 'ai', aiSpoken);
-				}
-
-				return new Response(JSON.stringify({ response: aiSpoken }), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			// ==========================================
-			// ROUTE: SUBMIT CODE
-			// ==========================================
-			const codeMatch = path.match(/^\/api\/code\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && codeMatch) {
-				const interviewId = codeMatch[1];
-				const { language, code, output, clientId } = await request.json() as any;
-
-				// Verify Lock
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-				if (intData[0]?.engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
-				}
-
-				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
-					method: 'POST',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({ interview_id: interviewId, language, code, output }),
-				});
-				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
-			}
-
-			// ==========================================
-			// ROUTE: END INTERVIEW
-			// ==========================================
-			const endMatch = path.match(/^\/api\/end\/([a-zA-Z0-9-]+)$/);
-			if (request.method === 'POST' && endMatch) {
-				const interviewId = endMatch[1];
-				const { clientId } = await request.json().catch(() => ({})) as any;
-
-				// 1. Verify Lock and Status
-				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-				});
-				const intData = await intRes.json() as any[];
-				
-				if (!intData || intData.length === 0) {
-					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
-				}
-				if (intData[0].status === 'completed') {
-					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
-				}
-				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
-				}
-
-				const history = await getMessages(env, interviewId);
-				const evalMessages = history.map((msg: any) => ({
-					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
-					content: msg.cleaned_transcript,
-				}));
-
-				evalMessages.push({
-					role: 'system',
-					content: `The interview has concluded. You are an expert technical interviewer. Provide a brutally honest evaluation of the candidate based ONLY on the transcript.
-					You MUST respond strictly in JSON format matching this exact structure:
-					{
-					  "overallRating": 0,
-					  "communication": 0,
-					  "technicalKnowledge": 0,
-					  "problemSolving": 0,
-					  "confidence": 0,
-					  "strengths": ["...", "..."],
-					  "weaknesses": ["...", "..."],
-					  "summary": "..."
-					}`
-				});
-
-				const aiResponseJson = await callOpenAI(env, evalMessages, true);
-				
-				let cleanJson = aiResponseJson.trim();
-				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
-				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
-				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-				cleanJson = cleanJson.trim();
-				
-				const parsedEval = JSON.parse(cleanJson);
-
-				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
-				});
-
-				await fetch(`${env.SUPABASE_URL}/rest/v1/interview_evaluations`, {
-					method: 'POST',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						interview_id: interviewId,
-						overall_score: parsedEval.overallRating,
-						communication_score: parsedEval.communication,
-						technical_score: parsedEval.technicalKnowledge,
-						coding_score: parsedEval.problemSolving,
-						confidence_score: parsedEval.confidence,
-						strengths: parsedEval.strengths,
-						weaknesses: parsedEval.weaknesses,
-						summary: parsedEval.summary
-					}),
-				});
-
-				const readableEval = `=== FINAL EVALUATION REPORT ===\n\nOverall Rating: ${parsedEval.overallRating}/10\n\nSummary: ${parsedEval.summary}\n\nStrengths:\n- ${parsedEval.strengths?.join('\n- ') || 'None noted'}\n\nWeaknesses:\n- ${parsedEval.weaknesses?.join('\n- ') || 'None noted'}`;
-				await insertMessage(env, interviewId, 'system', readableEval);
-
-				const finalHistory = await getMessages(env, interviewId);
-				const displayHistory = finalHistory
-					.filter((msg: any) => msg.speaker !== 'system' || msg.cleaned_transcript.includes('=== FINAL EVALUATION REPORT ==='))
-					.map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
-
-				return new Response(JSON.stringify({ success: true, history: displayHistory }), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
-			}
-
-			return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
-
-		} catch (error: any) {
-			return new Response(JSON.stringify({ error: error.message }), {
-				status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-			});
-		}
-	},
-};
-
-// ==========================================
-// HELPER FUNCTIONS
-// ==========================================
-async function insertMessage(env: Env, interviewId: string, speaker: string, content: string, audioUrl: string | null = null, rawTranscript: string | null = null) {
-	const body: any = { interview_id: interviewId, speaker, cleaned_transcript: content };
-	if (audioUrl) body.audio_url = audioUrl;
-	if (rawTranscript) body.raw_transcript = rawTranscript;
-
-	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages`, {
-		method: 'POST',
-		headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-		body: JSON.stringify(body),
-	});
-	if (!res.ok) throw new Error(`Failed to save message`);
-}
-
-async function getMessages(env: Env, interviewId: string): Promise<any> {
-	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages?interview_id=eq.${interviewId}&order=timestamp.asc`, {
-		method: 'GET',
-		headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-	});
-	if (!res.ok) throw new Error('Failed to fetch messages');
-	return await res.json();
-}
-
-async function callOpenAI(env: Env, messages: any[], jsonMode: boolean = false) {
-	const body: any = {
-		model: 'gpt-4o-mini',
-		messages: messages,
-		temperature: 0.7,
-		max_tokens: 1000, 
-	};
-
-	if (jsonMode) {
-		body.response_format = { type: "json_object" };
-	}
-
-	const res = await fetch('https://api.openai.com/v1/chat/completions', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
-		body: JSON.stringify(body),
-	});
-	if (!res.ok) throw new Error('Failed to communicate with OpenAI API');
-	const data = (await res.json()) as any;
-	return data.choices[0].message.content.trim();
-}
-
-
-// ==========================================
-// File: ./backend/wrangler.jsonc
-// ==========================================
-
-{
-	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "ai-interview-backend",
-	"main": "src/index.ts",
-	"compatibility_date": "2024-03-20",
-	"compatibility_flags": ["nodejs_compat"],
-	"observability": {
-		"enabled": true,
-	},
-}
-
-
-// ==========================================
-// File: ./backend/tsconfig.json
-// ==========================================
-
-{
-	"compilerOptions": {
-		/* Visit https://aka.ms/tsconfig.json to read more about this file */
-
-		/* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */
-		"target": "es2024",
-		/* Specify a set of bundled library declaration files that describe the target runtime environment. */
-		"lib": ["es2024"],
-		/* Specify what JSX code is generated. */
-		"jsx": "react-jsx",
-
-		/* Specify what module code is generated. */
-		"module": "es2022",
-		/* Specify how TypeScript looks up a file from a given module specifier. */
-		"moduleResolution": "Bundler",
-		/* Enable importing .json files */
-		"resolveJsonModule": true,
-
-		/* Allow JavaScript files to be a part of your program. Use the `checkJS` option to get errors from these files. */
-		"allowJs": true,
-		/* Enable error reporting in type-checked JavaScript files. */
-		"checkJs": false,
-
-		/* Disable emitting files from a compilation. */
-		"noEmit": true,
-
-		/* Ensure that each file can be safely transpiled without relying on other imports. */
-		"isolatedModules": true,
-		/* Allow 'import x from y' when a module doesn't have a default export. */
-		"allowSyntheticDefaultImports": true,
-		/* Ensure that casing is correct in imports. */
-		"forceConsistentCasingInFileNames": true,
-
-		/* Enable all strict type-checking options. */
-		"strict": true,
-
-		/* Skip type checking all .d.ts files. */
-		"skipLibCheck": true,
-		"types": [
-			"./worker-configuration.d.ts",
-			"node"
-		]
-	},
-	"exclude": ["test"],
-	"include": ["worker-configuration.d.ts", "src/**/*.ts"]
-}
-
-
-// ==========================================
-// File: ./backend/vitest.config.mts
-// ==========================================
-
-import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
-
-export default defineWorkersConfig({
-	test: {
-		poolOptions: {
-			workers: {
-				wrangler: { configPath: "./wrangler.jsonc" },
-			},
-		},
-	},
-});
-
-
-// ==========================================
 // File: ./src/index.css
 // ==========================================
-
-/* ==========================================
-// File: react/src/index.css
-// ========================================== */
 
 @import "tailwindcss";
 
@@ -1327,10 +422,6 @@ export const useAuthStore = create<AuthState>((set) => ({
 
 // ==========================================
 // File: ./src/store/useInterviewStore.ts
-// ==========================================
-
-// ==========================================
-// File: react/src/store/useInterviewStore.ts
 // ==========================================
 
 import { create } from "zustand";
@@ -1410,7 +501,13 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
           status: "active",
           interviewId: data.interviewId,
           clientId: data.clientId,
-          history: [{ role: "ai", content: data.greeting }],
+          history: [{ 
+            role: "ai", 
+            content: data.greeting, 
+            messageId: data.messageId, 
+            voice: data.voice,
+            aiAudioBase64: data.audioBase64 // FIX: Store the zero-latency greeting audio
+          }],
           isAiThinking: false,
           duration: duration || 15,
           startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
@@ -1442,9 +539,15 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
       const data = await api.sendMessage(interviewId, text, base64Audio, clientId || undefined);
       
       set((state) => ({
-        history: [...state.history, { role: "interviewer", content: data.response }],
+        history: [...state.history, { 
+            role: "interviewer", 
+            content: data.response,
+            messageId: data.messageId, 
+            voice: data.voice,         
+            aiAudioBase64: data.audioBase64 // Forward pre-fetched audio to state
+        }],
         isAiThinking: false,
-        isAiSpeaking: true, // Assuming TTS starts here
+        isAiSpeaking: true,
       }));
       
     } catch (error: any) {
@@ -1523,7 +626,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
 import { useEffect, useRef, useState } from "react";
 import { useInterviewStore } from "./store/useInterviewStore";
 import { useAuthStore } from "./store/useAuthStore";
-import { useSpeech } from "./hooks/useSpeech";
+import { useSpeech, unlockAudio } from "./hooks/useSpeech";
 import { supabase } from "./lib/supabase";
 import { api } from "./services/api";
 import {
@@ -2075,6 +1178,7 @@ function WelcomeScreen({
         <button
           onClick={() => {
             // PRIME THE AUDIO ENGINE ONLY
+            unlockAudio();
             window.speechSynthesis.resume();
             const primer = new SpeechSynthesisUtterance(" ");
             primer.volume = 0;
@@ -2132,6 +1236,15 @@ function ActiveInterviewScreen() {
   const lastSpokenIndex = useRef(-1);
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
 
+  // Auto-scroll ref for the live transcript
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (captionsEnabled && transcriptEndRef.current) {
+      transcriptEndRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [liveText, captionsEnabled]);
+
   // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
   useEffect(() => {
     const currentInterviewId = useInterviewStore.getState().interviewId;
@@ -2160,6 +1273,9 @@ function ActiveInterviewScreen() {
 
       // Standard cleanup
       api.releaseLock(currentInterviewId, currentClientId);
+      
+      // FIX: Reset spoken index on unmount so Strict Mode remounts can replay the interrupted message
+      lastSpokenIndex.current = -1;
     };
   }, [cancelSpeech]);
 
@@ -2202,7 +1318,7 @@ function ActiveInterviewScreen() {
       lastMessageIndex > lastSpokenIndex.current
     ) {
       lastSpokenIndex.current = lastMessageIndex;
-      speak(lastMessage.content);
+      speak(lastMessage.content, (lastMessage as any).messageId, (lastMessage as any).voice, (lastMessage as any).aiAudioBase64);
     }
   }, [history, speak]);
 
@@ -2291,6 +1407,8 @@ function ActiveInterviewScreen() {
                   <span className="text-zinc-500 italic">Awaiting AI turn complete...</span>
                 )}
               </p>
+              {/* Invisible element to anchor the auto-scroll */}
+              <div ref={transcriptEndRef} className="h-1" />
             </div>
           </div>
 
@@ -2403,12 +1521,20 @@ function ReportScreen() {
 // File: ./src/services/api.ts
 // ==========================================
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8787";
+const PROD_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const LOCAL_BACKEND_URL = (import.meta.env.VITE_LOCAL_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const USE_LOCAL = import.meta.env.VITE_USE_LOCAL_BACKEND === "true";
+
+const BACKEND_URL = USE_LOCAL ? LOCAL_BACKEND_URL : PROD_BACKEND_URL;
 
 export interface TranscriptMsg {
   role: "system" | "ai" | "candidate" | "interviewer";
   content: string;
   created_at?: string;
+  audioBase64?: string;
+  messageId?: string;
+  voice?: string;
+  aiAudioBase64?: string; // NEW: Holds the pre-fetched AI speech
 }
 
 export const api = {
@@ -2439,7 +1565,7 @@ export const api = {
     message: string,
     base64Audio?: string,
     clientId?: string
-  ): Promise<{ response: string; audio?: string }> {
+  ): Promise<{ response: string; audio?: string; messageId?: string; voice?: string; audioBase64?: string }> {
     const res = await fetch(`${BACKEND_URL}/api/chat/${interviewId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2493,10 +1619,26 @@ export const api = {
 import { useState, useCallback, useRef } from "react";
 import { useInterviewStore } from "../store/useInterviewStore";
 
-const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const PROD_BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const LOCAL_BACKEND_URL = (import.meta.env.VITE_LOCAL_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+const USE_LOCAL = import.meta.env.VITE_USE_LOCAL_BACKEND === "true";
+
+const BACKEND_URL = USE_LOCAL ? LOCAL_BACKEND_URL : PROD_BACKEND_URL;
 const BACKEND_WS_URL = BACKEND_URL.startsWith("https")
   ? BACKEND_URL.replace(/^https/, "wss")
   : BACKEND_URL.replace(/^http/, "ws");
+
+export const unlockAudio = () => {
+  if (!(window as any)._globalAiAudio) {
+    const audio = new Audio();
+    // Play a tiny, silent base64 audio file to prove to the browser that the user interacted
+    audio.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+    audio.play().catch((err) => {
+      console.warn("[Speech] Autoplay unlock failed. User may need to click again.", err);
+    });
+    (window as any)._globalAiAudio = audio;
+  }
+};
 
 export const useSpeech = () => {
   const [isListening, setIsListening] = useState(false);
@@ -2512,55 +1654,42 @@ export const useSpeech = () => {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const pendingTextRef = useRef<string | null>(null);
+  // NEW: Keep track of the active microphone stream for proper teardown
+  const streamRef = useRef<MediaStream | null>(null);
 
   // Prevents stale utterance callbacks from firing after we cancel/restart
   const speechLockRef = useRef(0);
+
   
-  // NEW: Gatekeeper to ensure mic stays off until the AI has spoken at least once
-  const hasAiSpokenRef = useRef(false);
+  // NEW: Keep-Alive Pipeline Refs
+  const isMutedRef = useRef(true);
+  const isConnectingRef = useRef(false);
 
   // ==========================================
-  // PAUSE: Stop capture but KEEP AudioContext alive
-  // Called when AI starts speaking
+  // PAUSE: Mute the mic, but KEEP the pipeline alive!
   // ==========================================
   const pauseListening = useCallback(() => {
-    if (pingIntervalRef.current) {
-      window.clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
-    }
-
-    if (processorRef.current) {
-      processorRef.current.disconnect();
-      processorRef.current.onaudioprocess = null;
-      processorRef.current = null;
-    }
-    if (sourceRef.current) {
-      sourceRef.current.disconnect();
-      sourceRef.current = null;
-    }
-
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
-
+    isMutedRef.current = true;
     setIsListening(false);
   }, []);
 
   // ==========================================
-  // STOP: Full teardown (AudioContext + everything)
-  // Called only on fatal error or interview end
+  // STOP: Full teardown (Only on unmount or fatal error)
   // ==========================================
   const stopListening = useCallback(() => {
     pauseListening();
+    isConnectingRef.current = false;
 
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
+    if (pingIntervalRef.current) { window.clearInterval(pingIntervalRef.current); pingIntervalRef.current = null; }
+    if (processorRef.current) { processorRef.current.disconnect(); processorRef.current.onaudioprocess = null; processorRef.current = null; }
+    if (sourceRef.current) { sourceRef.current.disconnect(); sourceRef.current = null; }
+    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") { mediaRecorderRef.current.stop(); }
+    
+    // FIX: Only destroy the microphone tracks when the interview is completely over
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
     }
   }, [pauseListening]);
 
@@ -2570,36 +1699,37 @@ export const useSpeech = () => {
       const { interviewId, clientId } = useInterviewStore.getState();
       if (!interviewId || !clientId) return;
 
-      const ws = new WebSocket(
-        `${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`
-      );
+      // 1. TRUE BACKGROUND: Only connect exactly ONCE per interview.
+      if (wsRef.current || isConnectingRef.current) return;
+      
+      isConnectingRef.current = true;
+      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
       wsRef.current = ws;
 
-      const wsConnectTimeout = window.setTimeout(() => {
-        if (ws.readyState !== WebSocket.OPEN) {
-          ws.close();
-          setIsListening(false);
-        }
-      }, 8000);
-
       ws.onopen = async () => {
-        window.clearTimeout(wsConnectTimeout);
-        setIsListening(true);
+        isConnectingRef.current = false;
+        // FIX: Ensure UI accurately reflects if the AI is currently talking during startup
+        const { isAiSpeaking } = useInterviewStore.getState();
+        setIsListening(!isAiSpeaking); 
 
         try {
+          // 2. NATIVE AUDIO: Call getUserMedia exactly once. 
+          // echoCancellation: true prevents the AI voice from looping back, keeping audio quality high.
           const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { sampleRate: 16000, channelCount: 1 },
+            audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true }
           });
+          streamRef.current = stream;
 
           audioChunksRef.current = [];
           const mediaRecorder = new MediaRecorder(stream);
           mediaRecorderRef.current = mediaRecorder;
-
+          
           mediaRecorder.ondataavailable = (e) => {
             if (e.data.size > 0) audioChunksRef.current.push(e.data);
           };
 
           mediaRecorder.onstop = () => {
+            // Uploads candidate audio when a turn finishes
             const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
             const reader = new FileReader();
             reader.readAsDataURL(blob);
@@ -2610,37 +1740,30 @@ export const useSpeech = () => {
                 pendingTextRef.current = null;
               }
             };
-            stream.getTracks().forEach((track) => track.stop());
           };
+          
+          // Start recording the candidate's first turn
           mediaRecorder.start();
 
           let audioContext = audioContextRef.current;
           if (!audioContext || audioContext.state === "closed") {
-            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
-              sampleRate: 16000,
-            });
+            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
             audioContextRef.current = audioContext;
           }
-
-          if (audioContext.state === "suspended") {
-            try {
-              await audioContext.resume();
-            } catch (e) {
-              console.warn("[Speech] AudioContext resume failed:", e);
-            }
-          }
+          if (audioContext.state === "suspended") await audioContext.resume().catch(() => {});
 
           const source = audioContext.createMediaStreamSource(stream);
           sourceRef.current = source;
-
           const processor = audioContext.createScriptProcessor(4096, 1, 1);
           processorRef.current = processor;
 
           source.connect(processor);
           processor.connect(audioContext.destination);
-
+          
           processor.onaudioprocess = (e) => {
             if (ws.readyState === WebSocket.OPEN) {
+              // 3. CONTINUOUS STREAM: Send audio 24/7. NEVER stop or send 0s. 
+              // This keeps VAD perfectly calibrated so first words are NEVER cut off.
               const inputData = e.inputBuffer.getChannelData(0);
               const pcm16 = new Int16Array(inputData.length);
               for (let i = 0; i < inputData.length; i++) {
@@ -2650,22 +1773,9 @@ export const useSpeech = () => {
             }
           };
 
-          pingIntervalRef.current = window.setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: "ping" }));
-            }
-          }, 20000);
-        } catch (err: any) {
-          console.error("[Speech] Mic access error:", err);
-          let errorMsg = "Microphone access failed. Check browser permissions.";
-          if (err.name === "NotAllowedError") {
-            errorMsg =
-              "Microphone denied. Click the lock icon in the address bar, allow Mic, and refresh.";
-          } else if (err.name === "NotFoundError") {
-            errorMsg = "No microphone detected. Plug one in and refresh.";
-          }
-          useInterviewStore.setState({ error: errorMsg, isAiThinking: false });
-          stopListening();
+        } catch (err) {
+          console.error("[Speech] Mic Access Error:", err);
+          isConnectingRef.current = false;
         }
       };
 
@@ -2673,108 +1783,115 @@ export const useSpeech = () => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
-            pendingTextRef.current = data.text;
-            // Removed setLiveText("") so the transcript stays visible
-            pauseListening(); 
-          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
-            useInterviewStore.setState({
-              error: "Session paused: opened on another device.",
-              status: "idle",
-              isAiThinking: false,
-            });
-            stopListening();
-          } else if (data.type === "LiveTranscript") {
-            setLiveText(data.text); // Capture live streaming text
-          }
-        } catch (e) {
-          // Ignore non-JSON binary frames
-        }
-      };
+            const { isAiThinking, isAiSpeaking } = useInterviewStore.getState();
+            if (isAiThinking || isAiSpeaking) return; // Block ghost submissions
 
-      ws.onerror = (e) => {
-        console.error("[Speech] WebSocket error:", e);
-        stopListening();
+            pendingTextRef.current = data.text;
+            // Stop recording this turn to trigger the upload
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+              mediaRecorderRef.current.stop();
+            } else {
+              submitCandidateAnswer(data.text);
+              pendingTextRef.current = null;
+            }
+            // Notice: We NO LONGER pause/mute the mic here. It stays alive.
+            
+          } else if (data.type === "InterviewControl" && data.action === "KillSession") {
+            stopListening();
+            window.location.href = "/";
+          } else if (data.type === "LiveTranscript" && data.text) {
+            const { isAiSpeaking, isAiThinking } = useInterviewStore.getState();
+            // Only update UI transcript if the candidate is meant to be speaking
+            if (!isAiSpeaking && !isAiThinking) {
+              setLiveText(data.text);
+            }
+          }
+        } catch (e) {}
       };
 
       ws.onclose = () => {
+        wsRef.current = null;
         setIsListening(false);
+        isConnectingRef.current = false;
       };
-    } catch (err: any) {
-      console.error("[Speech] WS init error:", err);
-      useInterviewStore.setState({
-        error: "Failed to initialize audio stream.",
-        isAiThinking: false,
-      });
-      stopListening();
-    }
-  }, [submitCandidateAnswer, stopListening, pauseListening]);
 
-  // THE GATEKEEPER: Exposed to the rest of the app to block early mic activation
-  const startListening = useCallback(() => {
-    if (!hasAiSpokenRef.current) {
-      console.log("[Speech] Blocked premature mic activation. Waiting for AI to speak first.");
-      return;
+    } catch (error) {
+      console.error("[Speech] Setup Error:", error);
+      isConnectingRef.current = false;
     }
+  }, [setLiveText, setIsListening, submitCandidateAnswer]);
+
+  const startListening = useCallback(() => {
     startListeningInternal();
   }, [startListeningInternal]);
 
   const speak = useCallback(
-    (text: string) => {
-      hasAiSpokenRef.current = true;
-      pauseListening();
-      window.speechSynthesis.cancel();
-      
-      setLiveText(""); // Clear previous transcript when AI starts next turn
-
+    async (text: string, messageId?: string, voiceModel?: string, audioBase64?: string) => {
+      setAiSpeaking(true);
+      setIsListening(false); // Visually update the UI to show it's the AI's turn
       const lockId = ++speechLockRef.current;
 
-      // FIX: 150ms delay bypasses the Chrome phantom 'onend' bug caused by cancel()
-      setTimeout(() => {
+      // FIX: WARM UP THE PIPELINE! 
+      // This was missing. We must trigger the background mic connection when the interview starts.
+      startListeningInternal();
+
+      try {
+        const audio = ((window as any)._globalAiAudio as HTMLAudioElement) || new Audio();
+        (window as any)._globalAiAudio = audio;
+
+        if (audioBase64) {
+          audio.src = `data:audio/mp3;base64,${audioBase64}`;
+        } else {
+          const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+          audio.src = messageId 
+            ? `${BACKEND_URL}/api/audio/${messageId}?voice=${voiceModel || 'aura-2-thalia-en'}`
+            : `${BACKEND_URL}/api/tts?text=${encodeURIComponent(text)}&voice=${voiceModel || 'aura-2-thalia-en'}`;
+          audio.crossOrigin = "anonymous";
+        }
+
+        audio.onended = () => {
+          if (speechLockRef.current !== lockId) return;
+          setAiSpeaking(false);
+          setIsListening(true); // Visually turn the mic back on for the candidate's turn
+
+          // Restart recording for the candidate's next answer
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state === "inactive") {
+            audioChunksRef.current = [];
+            mediaRecorderRef.current.start();
+          }
+        };
+
+        audio.onerror = () => {
+          if (speechLockRef.current !== lockId) return;
+          setAiSpeaking(false);
+          setIsListening(true);
+        };
+
+        try {
+          await audio.play();
+        } catch (playErr: any) {
+          if (playErr.name === 'AbortError') return;
+          throw playErr;
+        }
+      } catch (err) {
+        console.error("[Speech] Audio Error:", err);
         if (speechLockRef.current !== lockId) return;
-
-        setAiSpeaking(true);
-        const utterance = new SpeechSynthesisUtterance(text);
-        (window as any)._synthUtterance = utterance;
-
-        // More generous fallback timeout in case the AI response is long
-        const fallbackTimeout = window.setTimeout(() => {
-          if (speechLockRef.current !== lockId) return;
-          console.warn("[Speech] onend dropped. Failsafe mic unlock.");
-          setAiSpeaking(false);
-          startListeningInternal();
-        }, Math.max(text.length * 150, 5000));
-
-        utterance.onstart = () => {
-          if (speechLockRef.current !== lockId) return;
-          setAiSpeaking(true);
-        };
-
-        utterance.onend = () => {
-          if (speechLockRef.current !== lockId) return;
-          window.clearTimeout(fallbackTimeout);
-          setAiSpeaking(false);
-          startListeningInternal();
-        };
-
-        utterance.onerror = (e) => {
-          if (speechLockRef.current !== lockId) return;
-          console.error("[Speech] Synthesis error:", e);
-          window.clearTimeout(fallbackTimeout);
-          setAiSpeaking(false);
-          startListeningInternal();
-        };
-
-        window.speechSynthesis.speak(utterance);
-      }, 150);
+        setAiSpeaking(false);
+        setIsListening(true);
+      }
     },
-    [setAiSpeaking, pauseListening, startListeningInternal]
+    [setAiSpeaking, setIsListening, startListeningInternal]
   );
 
-  // STABLE cancelSpeech 
   const cancelSpeech = useCallback(() => {
-    window.speechSynthesis.cancel();
+    speechLockRef.current++;
+    const audio = (window as any)._globalAiAudio as HTMLAudioElement;
+    if (audio) {
+      try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) {}
+    }
     stopListening();
   }, [stopListening]);
+
 
   return {
     speak,
@@ -3079,10 +2196,6 @@ export function Auth() {
 // File: ./src/components/Dashboard.tsx
 // ==========================================
 
-// ==========================================
-// File: ./src/components/Dashboard.tsx
-// ==========================================
-
 import React, { useState, useEffect } from "react";
 
 interface ClockTimePickerProps {
@@ -3091,8 +2204,10 @@ interface ClockTimePickerProps {
 }
 
 function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
-  const [hours, minutes] = value.split(':').map(Number);
-  const [activeMode, setActiveMode] = React.useState<'hours' | 'minutes'>('hours');
+  const [hours, minutes] = value.split(":").map(Number);
+  const [activeMode, setActiveMode] = React.useState<"hours" | "minutes">(
+    "hours",
+  );
   const [isPm, setIsPm] = React.useState(hours >= 12);
 
   const displayHours = hours % 12 === 0 ? 12 : hours % 12;
@@ -3105,16 +2220,16 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
     let newHour = h;
     if (isPm && h !== 12) newHour += 12;
     if (!isPm && h === 12) newHour = 0;
-    
-    const formattedHour = String(newHour).padStart(2, '0');
-    const formattedMinute = String(minutes).padStart(2, '0');
+
+    const formattedHour = String(newHour).padStart(2, "0");
+    const formattedMinute = String(minutes).padStart(2, "0");
     onChange(`${formattedHour}:${formattedMinute}`);
-    setActiveMode('minutes'); // Automatically switch to minutes after selecting hour
+    setActiveMode("minutes"); // Automatically switch to minutes after selecting hour
   };
 
   const handleSelectMinute = (m: number) => {
-    const finalHour = String(hours).padStart(2, '0');
-    const formattedMinute = String(m).padStart(2, '0');
+    const finalHour = String(hours).padStart(2, "0");
+    const formattedMinute = String(m).padStart(2, "0");
     onChange(`${finalHour}:${formattedMinute}`);
   };
 
@@ -3123,7 +2238,9 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
     let newHour = hours % 12;
     if (pm && newHour !== 12) newHour += 12;
     if (!pm && newHour === 12) newHour = 0;
-    onChange(`${String(newHour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`);
+    onChange(
+      `${String(newHour).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`,
+    );
   };
 
   return (
@@ -3132,32 +2249,32 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
       <div className="flex items-center justify-center space-x-2 mb-6 text-2xl font-bold tracking-tight">
         <button
           type="button"
-          onClick={() => setActiveMode('hours')}
-          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'hours' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+          onClick={() => setActiveMode("hours")}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === "hours" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20" : "text-zinc-400 hover:text-zinc-200"}`}
         >
-          {String(displayHours).padStart(2, '0')}
+          {String(displayHours).padStart(2, "0")}
         </button>
         <span className="text-zinc-600 animate-pulse">:</span>
         <button
           type="button"
-          onClick={() => setActiveMode('minutes')}
-          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === 'minutes' ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20' : 'text-zinc-400 hover:text-zinc-200'}`}
+          onClick={() => setActiveMode("minutes")}
+          className={`px-3 py-1.5 rounded-lg transition-all ${activeMode === "minutes" ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20" : "text-zinc-400 hover:text-zinc-200"}`}
         >
-          {String(minutes).padStart(2, '0')}
+          {String(minutes).padStart(2, "0")}
         </button>
-        
+
         <div className="flex flex-col ml-3 bg-zinc-950 rounded-lg p-0.5 border border-white/5 text-xs font-semibold">
           <button
             type="button"
             onClick={() => toggleAmPm(false)}
-            className={`px-2 py-1 rounded ${!isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+            className={`px-2 py-1 rounded ${!isPm ? "bg-zinc-800 text-indigo-400" : "text-zinc-500 hover:text-zinc-400"}`}
           >
             AM
           </button>
           <button
             type="button"
             onClick={() => toggleAmPm(true)}
-            className={`px-2 py-1 rounded ${isPm ? 'bg-zinc-800 text-indigo-400' : 'text-zinc-500 hover:text-zinc-400'}`}
+            className={`px-2 py-1 rounded ${isPm ? "bg-zinc-800 text-indigo-400" : "text-zinc-500 hover:text-zinc-400"}`}
           >
             PM
           </button>
@@ -3168,50 +2285,48 @@ function ClockTimePicker({ value, onChange }: ClockTimePickerProps) {
       <div className="relative w-48 h-48 bg-zinc-950/60 rounded-full mx-auto border border-white/5 flex items-center justify-center">
         {/* Center Point */}
         <div className="absolute w-2 h-2 bg-indigo-500 rounded-full z-20" />
-        
-        {activeMode === 'hours' ? (
-          // Hours Dial (1 to 12)
-          [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h, i) => {
-            const angle = (i * 30 * Math.PI) / 180;
-            const x = Math.sin(angle) * 72;
-            const y = -Math.cos(angle) * 72;
-            const isSelected = displayHours === h;
 
-            return (
-              <button
-                key={h}
-                type="button"
-                onClick={() => handleSelectHour(h)}
-                style={{ transform: `translate(${x}px, ${y}px)` }}
-                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
-              >
-                {h}
-              </button>
-            );
-          })
-        ) : (
-          // Minutes Dial (Steps of 5)
-          [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m, i) => {
-            const angle = (i * 30 * Math.PI) / 180;
-            const x = Math.sin(angle) * 72;
-            const y = -Math.cos(angle) * 72;
-            const isSelected = Math.floor(minutes / 5) * 5 === m;
+        {activeMode === "hours"
+          ? // Hours Dial (1 to 12)
+            [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h, i) => {
+              const angle = (i * 30 * Math.PI) / 180;
+              const x = Math.sin(angle) * 72;
+              const y = -Math.cos(angle) * 72;
+              const isSelected = displayHours === h;
 
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => handleSelectMinute(m)}
-                style={{ transform: `translate(${x}px, ${y}px)` }}
-                className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/30 font-black' : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}`}
-              >
-                {String(m).padStart(2, '0')}
-              </button>
-            );
-          })
-        )}
+              return (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => handleSelectHour(h)}
+                  style={{ transform: `translate(${x}px, ${y}px)` }}
+                  className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? "bg-indigo-500 text-white shadow-lg shadow-indigo-500/30 font-black" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
+                >
+                  {h}
+                </button>
+              );
+            })
+          : // Minutes Dial (Steps of 5)
+            [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m, i) => {
+              const angle = (i * 30 * Math.PI) / 180;
+              const x = Math.sin(angle) * 72;
+              const y = -Math.cos(angle) * 72;
+              const isSelected = Math.floor(minutes / 5) * 5 === m;
+
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleSelectMinute(m)}
+                  style={{ transform: `translate(${x}px, ${y}px)` }}
+                  className={`absolute w-8 h-8 rounded-full text-xs font-bold transition-all flex items-center justify-center ${isSelected ? "bg-emerald-500 text-white shadow-lg shadow-emerald-500/30 font-black" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"}`}
+                >
+                  {String(m).padStart(2, "0")}
+                </button>
+              );
+            })}
       </div>
-      
+
       <p className="text-[10px] text-zinc-500 text-center mt-4 uppercase tracking-wider font-semibold">
         Selecting {activeMode}
       </p>
@@ -3241,6 +2356,41 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
+
+const AI_PERSONAS = [
+  {
+    id: "aura-2-asteria-en",
+    name: "Asteria",
+    gender: "Female",
+    description: "Clear, Confident, Knowledgeable",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Asteria&clothing=blazerAndShirt&facialHairProbability=0",
+  },
+  {
+    id: "aura-2-odysseus-en",
+    name: "Odysseus",
+    gender: "Male",
+    description: "Calm, Smooth, Professional",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Odysseus&clothing=blazerAndShirt&facialHairProbability=100",
+  },
+  {
+    id: "aura-2-thalia-en",
+    name: "Thalia",
+    gender: "Female",
+    description: "Energetic, Enthusiastic, Clear",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Thalia&clothing=blazerAndShirt&facialHairProbability=0",
+  },
+  {
+    id: "aura-2-orpheus-en",
+    name: "Orpheus",
+    gender: "Male",
+    description: "Professional, Confident, Trustworthy",
+    avatar:
+      "https://api.dicebear.com/9.x/avataaars/svg?seed=Orpheus&clothing=blazerAndShirt&facialHairProbability=100",
+  },
+];
 
 export function Dashboard() {
   const [interviews, setInterviews] = useState<any[]>([]);
@@ -3292,6 +2442,7 @@ export function Dashboard() {
     date: minDate,
     time: getMinTime(minDate),
     expiration: "24",
+    interviewer_voice: "aura-2-asteria-en",
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -3322,21 +2473,29 @@ export function Dashboard() {
         const partialIds: string[] = [];
 
         data.forEach((interview) => {
-          if (interview.status === "active" || interview.status === "incomplete") {
+          if (
+            interview.status === "active" ||
+            interview.status === "incomplete"
+          ) {
             const lastHb = interview.engine_state?.last_heartbeat;
-            
+
             if (!lastHb) {
-              if (interview.status === "active") incompleteIds.push(interview.id);
+              if (interview.status === "active")
+                incompleteIds.push(interview.id);
             } else {
               const lastHbTime = new Date(lastHb).getTime();
               const diff = now - lastHbTime;
-              
+
               // If disconnected for > 15 mins (900000 ms), mark partially_completed
               if (diff > 900000 && interview.status !== "partially_completed") {
                 partialIds.push(interview.id);
-              } 
+              }
               // If disconnected for > 90 secs (increased for browser throttling), mark incomplete
-              else if (diff > 90000 && diff <= 900000 && interview.status === "active") {
+              else if (
+                diff > 90000 &&
+                diff <= 900000 &&
+                interview.status === "active"
+              ) {
                 incompleteIds.push(interview.id);
               }
             }
@@ -3345,29 +2504,34 @@ export function Dashboard() {
 
         if (incompleteIds.length > 0 || partialIds.length > 0) {
           if (incompleteIds.length > 0) {
-            await supabase.from("interviews").update({ status: "incomplete" }).in("id", incompleteIds);
+            await supabase
+              .from("interviews")
+              .update({ status: "incomplete" })
+              .in("id", incompleteIds);
           }
           if (partialIds.length > 0) {
-            await supabase.from("interviews").update({ status: "partially_completed" }).in("id", partialIds);
+            await supabase
+              .from("interviews")
+              .update({ status: "partially_completed" })
+              .in("id", partialIds);
           }
-          
+
           const { data: cleanData, error: cleanError } = await supabase
             .from("interviews")
             .select("*, interview_evaluations(overall_score)")
             .neq("is_hidden", true)
             .order("created_at", { ascending: false });
-            
+
           if (!cleanError && cleanData) {
             setInterviews(cleanData);
             return;
           }
         }
       }
-      
+
       // CRITICAL FIX: Ensure state updates if no zombies were found
       setInterviews(data || []);
       // ==========================================
-
     } catch (error) {
       console.error("Error fetching interviews:", error);
     } finally {
@@ -3378,7 +2542,7 @@ export function Dashboard() {
   useEffect(() => {
     // Initial fetch
     fetchInterviews();
-    
+
     // Auto-poll every 15 seconds to run the Zombie Sweeper and keep the UI perfectly synced
     const intervalId = setInterval(() => {
       fetchInterviews();
@@ -3437,17 +2601,13 @@ export function Dashboard() {
     let newTime = inviteForm.time;
     if (newDate === minDate && inviteForm.time < minRequiredTime) {
       newTime = minRequiredTime;
-      setTimeError(
-        `Time automatically adjusted to current time.`,
-      );
+      setTimeError(`Time automatically adjusted to current time.`);
     } else {
       setTimeError("");
     }
 
     setInviteForm({ ...inviteForm, date: newDate, time: newTime });
   };
-
-
 
   const handleClockTimeChange = (newTime: string) => {
     const minRequiredTime = getMinTime(inviteForm.date);
@@ -3472,7 +2632,7 @@ export function Dashboard() {
     if (inviteForm.date === minDate && finalTime < currentMinTime) {
       finalTime = currentMinTime;
       // Update form state silently so the UI reflects the corrected time
-      setInviteForm(prev => ({ ...prev, time: finalTime }));
+      setInviteForm((prev) => ({ ...prev, time: finalTime }));
       setTimeError(""); // Clear any ghost errors
     }
 
@@ -3481,10 +2641,10 @@ export function Dashboard() {
       // Use the corrected finalTime instead of inviteForm.time
       const scheduledAtDate = new Date(`${inviteForm.date}T${finalTime}`);
       const scheduledAt = scheduledAtDate.toISOString();
-      
+
       // Calculate a beautiful local time string with the Timezone appended (e.g., "May 27, 2026, 12:55 PM (Asia/Kolkata)")
       const userTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} (${userTimezone})`;
+      const displayTime = `${scheduledAtDate.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} (${userTimezone})`;
 
       // Calculate Expiration
       const expiresAtDate = new Date(scheduledAtDate);
@@ -3496,36 +2656,46 @@ export function Dashboard() {
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString(); // Generate 6-digit PIN
 
       const interviewPayload = {
-          created_by: user.id,
-          candidate_name: inviteForm.candidate_name,
-          candidate_email: inviteForm.candidate_email,
-          position: inviteForm.position || "Software Engineer",
-          interview_type: inviteForm.interview_type,
-          technical_format: inviteForm.interview_type === "Technical" ? inviteForm.technical_format : null,
-          difficulty: inviteForm.difficulty,
-          duration: Number(inviteForm.duration),
-          scheduled_at: scheduledAt,
-          expires_at: expiresAt,
-          status: "pending",
-          otp: newOtp,
+        created_by: user.id,
+        candidate_name: inviteForm.candidate_name,
+        candidate_email: inviteForm.candidate_email,
+        position: inviteForm.position || "Software Engineer",
+        interview_type: inviteForm.interview_type,
+        technical_format:
+          inviteForm.interview_type === "Technical"
+            ? inviteForm.technical_format
+            : null,
+        difficulty: inviteForm.difficulty,
+        duration: Number(inviteForm.duration),
+        scheduled_at: scheduledAt,
+        expires_at: expiresAt,
+        status: "pending",
+        otp: newOtp,
+        engine_state: { interviewer_voice: inviteForm.interviewer_voice },
       };
 
       // Get the current Supabase session token to securely authenticate the backend request
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) throw new Error("Authentication token missing. Please sign in again.");
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token)
+        throw new Error("Authentication token missing. Please sign in again.");
 
-      const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.access_token}`
+      const res = await fetch(
+        `${import.meta.env.VITE_BACKEND_URL}/api/interviews/create`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            interviewData: interviewPayload,
+            origin: window.location.origin,
+            displayTime: displayTime,
+          }),
         },
-        body: JSON.stringify({
-          interviewData: interviewPayload,
-          origin: window.location.origin,
-          displayTime: displayTime
-        })
-      });
+      );
 
       // Handle non-JSON or error responses gracefully before parsing JSON
       if (!res.ok) {
@@ -3546,9 +2716,11 @@ export function Dashboard() {
       setGeneratedLink(link);
       setGeneratedOtp(newOtp);
       fetchInterviews();
-      
+
       if (!responseData.emailSent) {
-        alert("The interview was created, but the email failed to send. Check backend logs.");
+        alert(
+          "The interview was created, but the email failed to send. Check backend logs.",
+        );
       }
     } catch (err: any) {
       alert("Error generating link: " + err.message);
@@ -3638,6 +2810,7 @@ export function Dashboard() {
       date: minDate,
       time: getMinTime(minDate),
       expiration: "24",
+      interviewer_voice: "aura-2-asteria-en",
     });
     setTimeError("");
   };
@@ -3745,7 +2918,6 @@ export function Dashboard() {
                       placeholder="e.g. Senior React Developer"
                     />
                     <datalist id="job-roles">
-                      
                       <option value="Software Engineer" />
                       <option value="Senior Software Engineer" />
                       <option value="Staff Software Engineer" />
@@ -3753,7 +2925,6 @@ export function Dashboard() {
                       <option value="Tech Lead" />
                       <option value="Engineering Manager" />
 
-                      
                       <option value="Frontend Engineer" />
                       <option value="React Developer" />
                       <option value="Angular Developer" />
@@ -3764,7 +2935,6 @@ export function Dashboard() {
                       <option value="Web Developer" />
                       <option value="HTML/CSS Developer" />
 
-                      
                       <option value="Backend Engineer" />
                       <option value="Node.js Developer" />
                       <option value="Python Developer" />
@@ -3778,13 +2948,11 @@ export function Dashboard() {
                       <option value="Ruby on Rails Developer" />
                       <option value="Django Developer" />
 
-                      
                       <option value="Full Stack Engineer" />
                       <option value="MERN Stack Developer" />
                       <option value="MEAN Stack Developer" />
                       <option value="LAMP Stack Developer" />
 
-                      
                       <option value="Mobile Developer" />
                       <option value="iOS Developer" />
                       <option value="Android Developer" />
@@ -3793,7 +2961,6 @@ export function Dashboard() {
                       <option value="Swift Developer" />
                       <option value="Kotlin Developer" />
 
-                      
                       <option value="Data Scientist" />
                       <option value="Data Engineer" />
                       <option value="Machine Learning Engineer" />
@@ -3804,7 +2971,6 @@ export function Dashboard() {
                       <option value="NLP Engineer" />
                       <option value="Computer Vision Engineer" />
 
-                      
                       <option value="DevOps Engineer" />
                       <option value="Site Reliability Engineer (SRE)" />
                       <option value="Cloud Architect" />
@@ -3814,20 +2980,17 @@ export function Dashboard() {
                       <option value="Kubernetes Administrator" />
                       <option value="Platform Engineer" />
 
-                      
                       <option value="QA Engineer" />
                       <option value="SDET (Software Development Engineer in Test)" />
                       <option value="QA Automation Engineer" />
                       <option value="Manual Tester" />
                       <option value="Performance Test Engineer" />
 
-                      
                       <option value="Cybersecurity Analyst" />
                       <option value="Security Engineer" />
                       <option value="Penetration Tester" />
                       <option value="DevSecOps Engineer" />
 
-                      
                       <option value="Product Manager" />
                       <option value="Project Manager" />
                       <option value="Scrum Master" />
@@ -3839,7 +3002,6 @@ export function Dashboard() {
                       <option value="Product Designer" />
                       <option value="UX Researcher" />
 
-                      
                       <option value="Blockchain Developer" />
                       <option value="Smart Contract Engineer" />
                       <option value="Game Developer (Unity/Unreal)" />
@@ -3889,7 +3051,9 @@ export function Dashboard() {
                         >
                           <option value="Mix">Mix (Questions + Coding)</option>
                           <option value="Questions Only">Questions Only</option>
-                          <option value="Coding Round Only">Coding Round Only (No Questions)</option>
+                          <option value="Coding Round Only">
+                            Coding Round Only (No Questions)
+                          </option>
                         </select>
                       </div>
                     )}
@@ -3913,6 +3077,46 @@ export function Dashboard() {
                         <option value="Senior">Senior</option>
                       </select>
                     </div>
+                  </div>
+                </div>
+
+                {/* AI Persona Section */}
+                <div className="space-y-5">
+                  <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">
+                    AI Interviewer Persona
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {AI_PERSONAS.map((persona) => (
+                      <div
+                        key={persona.id}
+                        onClick={() =>
+                          setInviteForm({
+                            ...inviteForm,
+                            interviewer_voice: persona.id,
+                          })
+                        }
+                        className={`cursor-pointer rounded-xl border p-4 transition-all flex flex-col items-center text-center ${
+                          inviteForm.interviewer_voice === persona.id
+                            ? "bg-indigo-600/20 border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.2)]"
+                            : "bg-zinc-950/50 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900"
+                        }`}
+                      >
+                        <img
+                          src={persona.avatar}
+                          alt={persona.name}
+                          className="w-16 h-16 rounded-full mb-3 bg-zinc-800"
+                        />
+                        <h4 className="text-white font-bold text-sm mb-1">
+                          {persona.name}
+                        </h4>
+                        <span className="text-[10px] uppercase tracking-wider text-indigo-400 font-semibold mb-2">
+                          {persona.gender}
+                        </span>
+                        <p className="text-xs text-zinc-400 leading-relaxed">
+                          {persona.description}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
 
@@ -4186,16 +3390,27 @@ export function Dashboard() {
 
                 <div className="flex flex-wrap gap-2 mb-2 mt-2">
                   {(() => {
-                    const isExpired = interview.status === "pending" && interview.expires_at && new Date() > new Date(interview.expires_at);
-                    const displayStatus = isExpired ? "expired" : interview.status;
+                    const isExpired =
+                      interview.status === "pending" &&
+                      interview.expires_at &&
+                      new Date() > new Date(interview.expires_at);
+                    const displayStatus = isExpired
+                      ? "expired"
+                      : interview.status;
                     return (
-                      <span className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
-                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : 
-                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border-blue-500/20" :
-                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border-red-500/20" :
-                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border-zinc-500/20" :
-                        "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                      }`}>
+                      <span
+                        className={`px-2 py-1 text-xs rounded-md border font-bold tracking-wider uppercase ${
+                          displayStatus === "completed"
+                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                            : displayStatus === "active"
+                              ? "bg-blue-500/10 text-blue-400 border-blue-500/20"
+                              : displayStatus === "cancelled"
+                                ? "bg-red-500/10 text-red-400 border-red-500/20"
+                                : displayStatus === "expired"
+                                  ? "bg-zinc-500/10 text-zinc-400 border-zinc-500/20"
+                                  : "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                        }`}
+                      >
                         {displayStatus}
                       </span>
                     );
@@ -4231,60 +3446,78 @@ export function Dashboard() {
                 {interview.expires_at && (
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-zinc-500">Link Expires</span>
-                    <span className="text-zinc-200 font-medium">{new Date(interview.expires_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
+                    <span className="text-zinc-200 font-medium">
+                      {new Date(interview.expires_at).toLocaleString([], {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </span>
                   </div>
                 )}
-                {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && interview.otp && (
-                  <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
-                    <span className="text-zinc-500">Candidate Access PIN</span>
-                    <span className="text-amber-400 font-mono font-bold tracking-widest text-base">{interview.otp}</span>
-                  </div>
-                )}
+                {["pending", "active", "incomplete"].includes(
+                  interview.status,
+                ) &&
+                  (!interview.expires_at ||
+                    new Date() <= new Date(interview.expires_at)) &&
+                  interview.otp && (
+                    <div className="flex justify-between items-center text-sm pt-2 mt-2 border-t border-white/5">
+                      <span className="text-zinc-500">
+                        Candidate Access PIN
+                      </span>
+                      <span className="text-amber-400 font-mono font-bold tracking-widest text-base">
+                        {interview.otp}
+                      </span>
+                    </div>
+                  )}
               </div>
 
-              {['pending', 'active', 'incomplete'].includes(interview.status) && (!interview.expires_at || new Date() <= new Date(interview.expires_at)) && (
-                <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
-                  <button
-                    onClick={(e) => copyExistingLink(e, interview.id)}
-                    className="flex items-center justify-center space-x-2 w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors text-sm font-medium"
-                  >
-                    {copiedId === interview.id ? (
-                      <>
-                        <Check className="w-4 h-4 text-emerald-400" />
-                        <span>Link Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <LinkIcon className="w-4 h-4" />
-                        <span>Copy Invite Link</span>
-                      </>
-                    )}
-                  </button>
+              {["pending", "active", "incomplete"].includes(interview.status) &&
+                (!interview.expires_at ||
+                  new Date() <= new Date(interview.expires_at)) && (
+                  <div className="flex flex-col gap-3 mb-8 p-4 bg-zinc-950/50 rounded-xl border border-white/5">
+                    <button
+                      onClick={(e) => copyExistingLink(e, interview.id)}
+                      className="flex items-center justify-center space-x-2 w-full py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg transition-colors text-sm font-medium"
+                    >
+                      {copiedId === interview.id ? (
+                        <>
+                          <Check className="w-4 h-4 text-emerald-400" />
+                          <span>Link Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <LinkIcon className="w-4 h-4" />
+                          <span>Copy Invite Link</span>
+                        </>
+                      )}
+                    </button>
 
-                  {(() => {
-                    const timeUntilStart =
-                      new Date(interview.scheduled_at).getTime() - Date.now();
-                    const isCancelable = timeUntilStart > 15 * 60 * 1000; // strictly greater than 15 mins
+                    {(() => {
+                      const timeUntilStart =
+                        new Date(interview.scheduled_at).getTime() - Date.now();
+                      const isCancelable = timeUntilStart > 15 * 60 * 1000; // strictly greater than 15 mins
 
-                    return isCancelable ? (
-                      <button
-                        onClick={() => handleCancelInterview(interview.id)}
-                        disabled={isCancelling}
-                        className="flex items-center justify-center space-x-2 w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors text-sm font-medium border border-red-500/20 disabled:opacity-50"
-                      >
-                        <XCircle className="w-4 h-4" />
-                        <span>
-                          {isCancelling ? "Cancelling..." : "Cancel Interview"}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="text-center text-xs text-zinc-500 italic mt-1">
-                        Cancellation locked (under 15 mins to start).
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
+                      return isCancelable ? (
+                        <button
+                          onClick={() => handleCancelInterview(interview.id)}
+                          disabled={isCancelling}
+                          className="flex items-center justify-center space-x-2 w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors text-sm font-medium border border-red-500/20 disabled:opacity-50"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>
+                            {isCancelling
+                              ? "Cancelling..."
+                              : "Cancel Interview"}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="text-center text-xs text-zinc-500 italic mt-1">
+                          Cancellation locked (under 15 mins to start).
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
 
               {evalData ? (
                 <div className="space-y-6">
@@ -4505,19 +3738,56 @@ export function Dashboard() {
                 <div className="flex items-center space-x-1.5">
                   <span>Status</span>
                   <Info className="w-3.5 h-3.5 opacity-60 hover:opacity-100 transition-opacity" />
-                  
+
                   {/* Tooltip Legend */}
                   <div className="absolute left-0 top-full mt-2 w-64 bg-zinc-900 border border-white/10 rounded-xl p-4 shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                      <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">Status Guide</h4>
-                      <ul className="space-y-2 text-xs text-zinc-400 normal-case">
-                          <li><strong className="text-blue-400 font-semibold">Active:</strong> Candidate is online.</li>
-                          <li><strong className="text-orange-400 font-semibold">Incomplete:</strong> Candidate disconnected. (5-min rejoin window).</li>
-                          <li><strong className="text-indigo-400 font-semibold">Partially Completed:</strong> Session abandoned. Window expired.</li>
-                          <li><strong className="text-emerald-400 font-semibold">Completed:</strong> Finished successfully.</li>
-                          <li><strong className="text-amber-400 font-semibold">Pending:</strong> Waiting for candidate.</li>
-                          <li><strong className="text-red-400 font-semibold">Cancelled:</strong> Terminated by recruiter.</li>
-                          <li><strong className="text-zinc-400 font-semibold">Expired:</strong> Time window elapsed.</li>
-                      </ul>
+                    <h4 className="text-white text-xs font-bold mb-3 uppercase tracking-wider">
+                      Status Guide
+                    </h4>
+                    <ul className="space-y-2 text-xs text-zinc-400 normal-case">
+                      <li>
+                        <strong className="text-blue-400 font-semibold">
+                          Active:
+                        </strong>{" "}
+                        Candidate is online.
+                      </li>
+                      <li>
+                        <strong className="text-orange-400 font-semibold">
+                          Incomplete:
+                        </strong>{" "}
+                        Candidate disconnected. (5-min rejoin window).
+                      </li>
+                      <li>
+                        <strong className="text-indigo-400 font-semibold">
+                          Partially Completed:
+                        </strong>{" "}
+                        Session abandoned. Window expired.
+                      </li>
+                      <li>
+                        <strong className="text-emerald-400 font-semibold">
+                          Completed:
+                        </strong>{" "}
+                        Finished successfully.
+                      </li>
+                      <li>
+                        <strong className="text-amber-400 font-semibold">
+                          Pending:
+                        </strong>{" "}
+                        Waiting for candidate.
+                      </li>
+                      <li>
+                        <strong className="text-red-400 font-semibold">
+                          Cancelled:
+                        </strong>{" "}
+                        Terminated by recruiter.
+                      </li>
+                      <li>
+                        <strong className="text-zinc-400 font-semibold">
+                          Expired:
+                        </strong>{" "}
+                        Time window elapsed.
+                      </li>
+                    </ul>
                   </div>
                 </div>
               </th>
@@ -4549,57 +3819,83 @@ export function Dashboard() {
                 </td>
                 <td className="p-5">
                   {(() => {
-                    const isExpired = int.status === "pending" && int.expires_at && new Date() > new Date(int.expires_at);
+                    const isExpired =
+                      int.status === "pending" &&
+                      int.expires_at &&
+                      new Date() > new Date(int.expires_at);
                     const displayStatus = isExpired ? "expired" : int.status;
-                    
-                    const formatStatus = (s: string) => s === 'partially_completed' ? 'Partially Completed' : s;
+
+                    const formatStatus = (s: string) =>
+                      s === "partially_completed" ? "Partially Completed" : s;
 
                     return (
-                      <span className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
-                        displayStatus === "completed" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" : 
-                        displayStatus === "active" ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
-                        displayStatus === "cancelled" ? "bg-red-500/10 text-red-400 border border-red-500/20" :
-                        displayStatus === "expired" ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20" :
-                        displayStatus === "partially_completed" ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
-                        displayStatus === "incomplete" ? "bg-orange-500/10 text-orange-400 border border-orange-500/20" :
-                        "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                      }`}>
+                      <span
+                        className={`px-3 py-1.5 text-xs rounded-full font-medium capitalize ${
+                          displayStatus === "completed"
+                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                            : displayStatus === "active"
+                              ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
+                              : displayStatus === "cancelled"
+                                ? "bg-red-500/10 text-red-400 border border-red-500/20"
+                                : displayStatus === "expired"
+                                  ? "bg-zinc-500/10 text-zinc-400 border border-zinc-500/20"
+                                  : displayStatus === "partially_completed"
+                                    ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20"
+                                    : displayStatus === "incomplete"
+                                      ? "bg-orange-500/10 text-orange-400 border border-orange-500/20"
+                                      : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                        }`}
+                      >
                         {formatStatus(displayStatus)}
                       </span>
                     );
                   })()}
                 </td>
                 <td className="p-5">
-                  <div className="text-sm text-zinc-300">{int.interview_type}</div>
+                  <div className="text-sm text-zinc-300">
+                    {int.interview_type}
+                  </div>
                   <div className="text-xs text-zinc-500">{int.difficulty}</div>
                 </td>
                 <td className="p-5 text-sm text-zinc-400 flex items-center">
-                  <Clock className="w-4 h-4 mr-2 opacity-50"/> 
-                  {int.scheduled_at ? new Date(int.scheduled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'N/A'}
+                  <Clock className="w-4 h-4 mr-2 opacity-50" />
+                  {int.scheduled_at
+                    ? new Date(int.scheduled_at).toLocaleString([], {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })
+                    : "N/A"}
                 </td>
                 <td className="p-5 text-right">
                   <div className="flex items-center justify-end space-x-3">
-                    {['pending', 'active', 'incomplete'].includes(int.status) && (!int.expires_at || new Date() <= new Date(int.expires_at)) && (
-                      <button
-                        onClick={(e) => copyExistingLink(e, int.id)}
-                        title="Copy Invite Link"
-                        className="p-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white rounded-lg transition-colors"
-                      >
-                        {copiedId === int.id ? (
-                          <Check className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <LinkIcon className="w-4 h-4" />
-                        )}
-                      </button>
-                    )}
+                    {["pending", "active", "incomplete"].includes(int.status) &&
+                      (!int.expires_at ||
+                        new Date() <= new Date(int.expires_at)) && (
+                        <button
+                          onClick={(e) => copyExistingLink(e, int.id)}
+                          title="Copy Invite Link"
+                          className="p-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white rounded-lg transition-colors"
+                        >
+                          {copiedId === int.id ? (
+                            <Check className="w-4 h-4 text-emerald-400" />
+                          ) : (
+                            <LinkIcon className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
 
                     {/* ONLY SHOW TRASH IF INTERVIEW CANNOT BE CANCELLED */}
                     {(() => {
-                      const timeUntilStart = new Date(int.scheduled_at).getTime() - Date.now();
-                      const isCancelable = ['pending', 'active', 'incomplete'].includes(int.status) && 
-                                           (!int.expires_at || new Date() <= new Date(int.expires_at)) && 
-                                           timeUntilStart > 15 * 60 * 1000;
-                      
+                      const timeUntilStart =
+                        new Date(int.scheduled_at).getTime() - Date.now();
+                      const isCancelable =
+                        ["pending", "active", "incomplete"].includes(
+                          int.status,
+                        ) &&
+                        (!int.expires_at ||
+                          new Date() <= new Date(int.expires_at)) &&
+                        timeUntilStart > 15 * 60 * 1000;
+
                       if (!isCancelable) {
                         return (
                           <button
@@ -4644,9 +3940,13 @@ export function Dashboard() {
               <div className="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/20">
                 <Trash2 className="w-8 h-8 text-red-400" />
               </div>
-              <h3 className="text-xl font-bold text-white mb-2">Remove Interview?</h3>
+              <h3 className="text-xl font-bold text-white mb-2">
+                Remove Interview?
+              </h3>
               <p className="text-zinc-400 text-sm leading-relaxed mb-6">
-                Are you sure you want to remove this interview? It will be hidden from your dashboard and the candidate will lose access to the assessment link.
+                Are you sure you want to remove this interview? It will be
+                hidden from your dashboard and the candidate will lose access to
+                the assessment link.
               </p>
               <div className="flex space-x-3">
                 <button
@@ -4661,7 +3961,11 @@ export function Dashboard() {
                   disabled={isHiding}
                   className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white rounded-xl font-medium transition-all shadow-[0_0_15px_rgba(220,38,38,0.3)] disabled:opacity-50 flex items-center justify-center"
                 >
-                  {isHiding ? <Loader2 className="w-5 h-5 animate-spin" /> : "Yes, Remove"}
+                  {isHiding ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    "Yes, Remove"
+                  )}
                 </button>
               </div>
             </div>
