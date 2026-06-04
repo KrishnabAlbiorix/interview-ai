@@ -155,43 +155,48 @@ import {
   Info,
   Trash2,
   Loader2,
+  Volume2,
+  Square
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
 
 const AI_PERSONAS = [
-  {
-    id: "aura-2-asteria-en",
-    name: "Asteria",
-    gender: "Female",
-    description: "Clear, Confident, Knowledgeable",
-    avatar:
-      "https://api.dicebear.com/9.x/avataaars/svg?seed=Asteria&clothing=blazerAndShirt&facialHairProbability=0",
-  },
-  {
-    id: "aura-2-odysseus-en",
-    name: "Odysseus",
-    gender: "Male",
-    description: "Calm, Smooth, Professional",
-    avatar:
-      "https://api.dicebear.com/9.x/avataaars/svg?seed=Odysseus&clothing=blazerAndShirt&facialHairProbability=100",
-  },
-  {
-    id: "aura-2-thalia-en",
-    name: "Thalia",
-    gender: "Female",
-    description: "Energetic, Enthusiastic, Clear",
-    avatar:
-      "https://api.dicebear.com/9.x/avataaars/svg?seed=Thalia&clothing=blazerAndShirt&facialHairProbability=0",
-  },
-  {
-    id: "aura-2-orpheus-en",
-    name: "Orpheus",
-    gender: "Male",
-    description: "Professional, Confident, Trustworthy",
-    avatar:
-      "https://api.dicebear.com/9.x/avataaars/svg?seed=Orpheus&clothing=blazerAndShirt&facialHairProbability=100",
-  },
+  { id: "aura-2-amalthea-en", name: "Amalthea", gender: "Female", description: "Engaging, Natural, Cheerful", avatar: "https://static.deepgram.com/examples/avatars/amalthea.jpg" },
+  { id: "aura-2-andromeda-en", name: "Andromeda", gender: "Female", description: "Casual, Expressive, Comfortable", avatar: "https://static.deepgram.com/examples/avatars/andromeda.jpg" },
+  { id: "aura-2-apollo-en", name: "Apollo", gender: "Male", description: "Confident, Comfortable, Casual", avatar: "https://static.deepgram.com/examples/avatars/apollo.jpg" },
+  { id: "aura-2-arcas-en", name: "Arcas", gender: "Male", description: "Natural, Smooth, Clear, Comfortable", avatar: "https://static.deepgram.com/examples/avatars/arcas.jpg" },
+  { id: "aura-2-aries-en", name: "Aries", gender: "Male", description: "Warm, Energetic, Caring", avatar: "https://static.deepgram.com/examples/avatars/aries.jpg" },
+  { id: "aura-2-asteria-en", name: "Asteria", gender: "Female", description: "Clear, Confident, Knowledgeable", avatar: "https://static.deepgram.com/examples/avatars/asteria.jpg" },
+  { id: "aura-2-athena-en", name: "Athena", gender: "Female", description: "Calm, Smooth, Professional", avatar: "https://static.deepgram.com/examples/avatars/athena.jpg" },
+  { id: "aura-2-atlas-en", name: "Atlas", gender: "Male", description: "Enthusiastic, Confident, Approachable", avatar: "https://static.deepgram.com/examples/avatars/atlas.jpg" },
+  { id: "aura-2-aurora-en", name: "Aurora", gender: "Female", description: "Cheerful, Expressive, Energetic", avatar: "https://static.deepgram.com/examples/avatars/aurora.jpg" },
+  { id: "aura-2-callista-en", name: "Callista", gender: "Female", description: "Smooth, Melodic, Caring", avatar: "https://static.deepgram.com/examples/avatars/callista.jpg" },
+  { id: "aura-2-cordelia-en", name: "Cordelia", gender: "Female", description: "Approachable, Warm, Polite", avatar: "https://static.deepgram.com/examples/avatars/cordelia.jpg" },
+  { id: "aura-2-delia-en", name: "Delia", gender: "Female", description: "Casual, Friendly, Cheerful, Breathy", avatar: "https://static.deepgram.com/examples/avatars/delia.jpg" },
+  { id: "aura-2-draco-en", name: "Draco", gender: "Male", description: "Warm, Approachable, Trustworthy", avatar: "https://static.deepgram.com/examples/avatars/draco.jpg" },
+  { id: "aura-2-electra-en", name: "Electra", gender: "Female", description: "Professional, Engaging, Knowledgeable", avatar: "https://static.deepgram.com/examples/avatars/electra.jpg" },
+  { id: "aura-2-harmonia-en", name: "Harmonia", gender: "Female", description: "Empathetic, Clear, Calm, Confident", avatar: "https://static.deepgram.com/examples/avatars/harmonia.jpg" },
+  { id: "aura-2-helena-en", name: "Helena", gender: "Female", description: "Caring, Natural, Positive, Friendly", avatar: "https://static.deepgram.com/examples/avatars/helena.jpg" },
+  { id: "aura-2-hera-en", name: "Hera", gender: "Female", description: "Smooth, Warm, Professional", avatar: "https://static.deepgram.com/examples/avatars/hera.jpg" },
+  { id: "aura-2-hermes-en", name: "Hermes", gender: "Male", description: "Expressive, Engaging, Professional", avatar: "https://static.deepgram.com/examples/avatars/hermes.jpg" },
+  { id: "aura-2-hyperion-en", name: "Hyperion", gender: "Male", description: "Natural, Engaging, Melodic, Breathy", avatar: "https://static.deepgram.com/examples/avatars/hyperion.jpg" },
+  { id: "aura-2-jupiter-en", name: "Jupiter", gender: "Male", description: "Expressive, Knowledgeable, Baritone", avatar: "https://static.deepgram.com/examples/avatars/jupiter.jpg" },
+  { id: "aura-2-luna-en", name: "Luna", gender: "Female", description: "Friendly, Natural, Engaging", avatar: "https://static.deepgram.com/examples/avatars/luna.jpg" },
+  { id: "aura-2-mars-en", name: "Mars", gender: "Male", description: "Smooth, Patient, Trustworthy", avatar: "https://static.deepgram.com/examples/avatars/mars.jpg" },
+  { id: "aura-2-minerva-en", name: "Minerva", gender: "Female", description: "Positive, Friendly, Natural", avatar: "https://static.deepgram.com/examples/avatars/minerva.jpg" },
+  { id: "aura-2-neptune-en", name: "Neptune", gender: "Male", description: "Professional, Patient, Polite", avatar: "https://static.deepgram.com/examples/avatars/neptune.jpg" },
+  { id: "aura-2-odysseus-en", name: "Odysseus", gender: "Male", description: "Calm, Smooth, Comfortable", avatar: "https://static.deepgram.com/examples/avatars/odysseus.jpg" },
+  { id: "aura-2-ophelia-en", name: "Ophelia", gender: "Female", description: "Expressive, Enthusiastic, Cheerful", avatar: "https://static.deepgram.com/examples/avatars/ophelia.jpg" },
+  { id: "aura-2-orion-en", name: "Orion", gender: "Male", description: "Approachable, Comfortable, Calm", avatar: "https://static.deepgram.com/examples/avatars/orion.jpg" },
+  { id: "aura-2-orpheus-en", name: "Orpheus", gender: "Male", description: "Professional, Clear, Confident, Trustworthy", avatar: "https://static.deepgram.com/examples/avatars/orpheus.jpg" },
+  { id: "aura-2-pandora-en", name: "Pandora", gender: "Female", description: "Smooth, Calm, Melodic, Breathy", avatar: "https://static.deepgram.com/examples/avatars/pandora.jpg" },
+  { id: "aura-2-phoebe-en", name: "Phoebe", gender: "Female", description: "Energetic, Warm, Casual", avatar: "https://static.deepgram.com/examples/avatars/phoebe.jpg" },
+  { id: "aura-2-pluto-en", name: "Pluto", gender: "Male", description: "Smooth, Calm, Empathetic, Baritone", avatar: "https://static.deepgram.com/examples/avatars/pluto.jpg" },
+  { id: "aura-2-saturn-en", name: "Saturn", gender: "Male", description: "Knowledgeable, Confident, Baritone", avatar: "https://static.deepgram.com/examples/avatars/saturn.jpg" },
+  { id: "aura-2-selene-en", name: "Selene", gender: "Female", description: "Expressive, Engaging, Energetic", avatar: "https://static.deepgram.com/examples/avatars/selene.jpg" },
+  { id: "aura-2-thalia-en", name: "Thalia", gender: "Female", description: "Clear, Confident, Energetic", avatar: "https://static.deepgram.com/examples/avatars/thalia.jpg" },
+  { id: "aura-2-zeus-en", name: "Zeus", gender: "Male", description: "Deep, Trustworthy, Smooth", avatar: "https://static.deepgram.com/examples/avatars/zeus.jpg" }
 ];
 
 export function Dashboard() {
@@ -205,6 +210,34 @@ export function Dashboard() {
   const [showTimeModal, setShowTimeModal] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isHiding, setIsHiding] = useState(false);
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
+  const [playingVoice, setPlayingVoice] = useState<string | null>(null);
+  const audioRef = React.useRef<HTMLAudioElement | null>(null);
+
+  const playVoicePreview = (e: React.MouseEvent, persona: any) => {
+    e.stopPropagation();
+    if (playingVoice === persona.id && audioRef.current) {
+      audioRef.current.pause();
+      setPlayingVoice(null);
+      return;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+    setPlayingVoice(persona.id);
+    
+    // Using Deepgram's free static samples to save API credits
+    const audioUrl = `https://static.deepgram.com/examples/Aura-2-${persona.name.toLowerCase()}.wav`;
+    const audio = new Audio(audioUrl);
+    
+    audio.play().catch(err => {
+      console.error("Audio preview failed. Sample might not exist on CDN:", err);
+      setPlayingVoice(null);
+    });
+    
+    audio.onended = () => setPlayingVoice(null);
+    audioRef.current = audio;
+  };
 
   // Date calculation for min/max limits
   const today = new Date();
@@ -244,7 +277,7 @@ export function Dashboard() {
     date: minDate,
     time: getMinTime(minDate),
     expiration: "24",
-    interviewer_voice: "aura-2-asteria-en",
+    interviewer_voice: "aura-2-thalia-en",
   });
 
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -612,7 +645,7 @@ export function Dashboard() {
       date: minDate,
       time: getMinTime(minDate),
       expiration: "24",
-      interviewer_voice: "aura-2-asteria-en",
+      interviewer_voice: "aura-2-thalia-en",
     });
     setTimeError("");
   };
@@ -887,39 +920,30 @@ export function Dashboard() {
                   <h3 className="text-sm font-bold text-indigo-400 uppercase tracking-widest border-b border-white/5 pb-2">
                     AI Interviewer Persona
                   </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {AI_PERSONAS.map((persona) => (
-                      <div
-                        key={persona.id}
-                        onClick={() =>
-                          setInviteForm({
-                            ...inviteForm,
-                            interviewer_voice: persona.id,
-                          })
-                        }
-                        className={`cursor-pointer rounded-xl border p-4 transition-all flex flex-col items-center text-center ${
-                          inviteForm.interviewer_voice === persona.id
-                            ? "bg-indigo-600/20 border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.2)]"
-                            : "bg-zinc-950/50 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900"
-                        }`}
-                      >
-                        <img
-                          src={persona.avatar}
-                          alt={persona.name}
-                          className="w-16 h-16 rounded-full mb-3 bg-zinc-800"
-                        />
-                        <h4 className="text-white font-bold text-sm mb-1">
-                          {persona.name}
-                        </h4>
-                        <span className="text-[10px] uppercase tracking-wider text-indigo-400 font-semibold mb-2">
-                          {persona.gender}
-                        </span>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
-                          {persona.description}
-                        </p>
+                  {(() => {
+                    const selected = AI_PERSONAS.find(p => p.id === inviteForm.interviewer_voice) || AI_PERSONAS.find(p => p.id === "aura-2-thalia-en")!;
+                    return (
+                      <div className="bg-zinc-950/50 border border-zinc-800 rounded-xl p-5 flex items-center justify-between shadow-inner">
+                        <div className="flex items-center space-x-4">
+                          <img src={selected.avatar} alt={selected.name} className="w-14 h-14 rounded-full border border-zinc-700 object-cover" />
+                          <div>
+                            <h4 className="text-white font-bold text-base flex items-center">
+                              {selected.name} 
+                              <span className="ml-2 px-2 py-0.5 bg-indigo-500/10 text-indigo-400 text-[10px] uppercase tracking-wider rounded border border-indigo-500/20">{selected.gender}</span>
+                            </h4>
+                            <p className="text-xs text-zinc-400 mt-1">{selected.description}</p>
+                          </div>
+                        </div>
+                        <button 
+                          type="button" 
+                          onClick={() => setShowVoiceModal(true)}
+                          className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-white text-sm font-medium rounded-lg transition-colors border border-white/5"
+                        >
+                          Change Voice
+                        </button>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Schedule Section via Modal Trigger */}
@@ -1156,6 +1180,69 @@ export function Dashboard() {
                 >
                   Confirm Schedule
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* VOICE SELECTOR MODAL */}
+        {showVoiceModal && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fade-in">
+            <div className="bg-zinc-950 border border-white/10 rounded-2xl w-full max-w-5xl shadow-2xl relative flex flex-col max-h-[85vh]">
+              <div className="flex justify-between items-center p-6 border-b border-white/5 shrink-0">
+                <h3 className="font-bold text-white text-xl flex items-center">
+                  Select AI Persona
+                </h3>
+                <button 
+                  type="button" 
+                  onClick={() => { 
+                    setShowVoiceModal(false); 
+                    if (audioRef.current) audioRef.current.pause(); 
+                    setPlayingVoice(null); 
+                  }} 
+                  className="text-zinc-500 hover:text-white transition-colors p-1"
+                >
+                  <X className="w-6 h-6" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto custom-scrollbar">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {AI_PERSONAS.map((persona) => (
+                    <div
+                      key={persona.id}
+                      onClick={() => {
+                        setInviteForm({ ...inviteForm, interviewer_voice: persona.id });
+                        setShowVoiceModal(false);
+                        if (audioRef.current) audioRef.current.pause();
+                        setPlayingVoice(null);
+                      }}
+                      className={`cursor-pointer rounded-xl border p-4 transition-all flex flex-col items-center text-center relative group ${
+                        inviteForm.interviewer_voice === persona.id
+                          ? "bg-indigo-600/20 border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.2)]"
+                          : "bg-zinc-900/50 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-800"
+                      }`}
+                    >
+                      <button 
+                        type="button"
+                        onClick={(e) => playVoicePreview(e, persona)}
+                        className={`absolute top-3 right-3 p-2 rounded-full transition-all ${
+                          playingVoice === persona.id 
+                            ? 'bg-indigo-500 text-white shadow-[0_0_10px_rgba(99,102,241,0.5)] animate-pulse' 
+                            : 'bg-zinc-950 border border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-500 opacity-50 group-hover:opacity-100'
+                        }`}
+                        title="Listen to preview"
+                      >
+                        {playingVoice === persona.id ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3 h-3" />}
+                      </button>
+
+                      <img src={persona.avatar} alt={persona.name} className="w-16 h-16 rounded-full mb-3 bg-zinc-800 object-cover" />
+                      <h4 className="text-white font-bold text-sm mb-1">{persona.name}</h4>
+                      <span className="text-[10px] uppercase tracking-wider text-indigo-400 font-semibold mb-2">{persona.gender}</span>
+                      <p className="text-xs text-zinc-400 leading-relaxed">{persona.description}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>

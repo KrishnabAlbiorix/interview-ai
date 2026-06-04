@@ -25,3 +25,8 @@ dist-ssr
 
 # env
 .env
+
+# Codebase Dumps
+*_codebase.txt
+true_codebase.txt
+command.txt
