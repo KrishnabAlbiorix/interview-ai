@@ -81,109 +81,98 @@ export const useSpeech = () => {
       const { interviewId, clientId } = useInterviewStore.getState();
       if (!interviewId || !clientId) return;
 
-      // 1. TRUE BACKGROUND: Only connect exactly ONCE per interview.
       if (wsRef.current || isConnectingRef.current) return;
-      
+
       isConnectingRef.current = true;
-      const ws = new WebSocket(`${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`);
-      wsRef.current = ws;
+      const wsUrl = `${BACKEND_WS_URL}/api/stream?interviewId=${interviewId}&clientId=${clientId}`;
+      const ws = new WebSocket(wsUrl);
 
-      ws.onopen = async () => {
-        isConnectingRef.current = false;
-        // FIX: Ensure UI accurately reflects if the AI is currently talking during startup
-        const { isAiSpeaking } = useInterviewStore.getState();
-        setIsListening(!isAiSpeaking); 
+      // 1. Run WebSocket connection and Microphone request concurrently to hide latency!
+      const wsPromise = new Promise<WebSocket>((resolve, reject) => {
+        ws.onopen = () => resolve(ws);
+        ws.onerror = (err) => reject(err);
+      });
 
-        try {
-          // 2. NATIVE AUDIO: Call getUserMedia exactly once. 
-          // echoCancellation: true prevents the AI voice from looping back, keeping audio quality high.
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true }
-          });
-          streamRef.current = stream;
+      const micPromise = navigator.mediaDevices.getUserMedia({
+        audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true }
+      });
 
-          audioChunksRef.current = [];
-          const mediaRecorder = new MediaRecorder(stream);
-          mediaRecorderRef.current = mediaRecorder;
-          
-          mediaRecorder.ondataavailable = (e) => {
-            if (e.data.size > 0) audioChunksRef.current.push(e.data);
-          };
+      // 2. Wait for BOTH backend and hardware to be fully locked in before proceeding
+      const [connectedWs, stream] = await Promise.all([wsPromise, micPromise]);
 
-          mediaRecorder.onstop = () => {
-            // Uploads candidate audio when a turn finishes
-            const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-            const reader = new FileReader();
-            reader.readAsDataURL(blob);
-            reader.onloadend = () => {
-              const base64data = (reader.result as string).split(",")[1];
-              if (pendingTextRef.current) {
-                submitCandidateAnswer(pendingTextRef.current, base64data);
-                pendingTextRef.current = null;
-              }
-            };
-          };
-          
-          // Start recording the candidate's first turn
-          mediaRecorder.start();
+      wsRef.current = connectedWs;
+      streamRef.current = stream;
+      isConnectingRef.current = false;
 
-          let audioContext = audioContextRef.current;
-          if (!audioContext || audioContext.state === "closed") {
-            audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-            audioContextRef.current = audioContext;
+      // Visual UI Update: Show mic is active ONLY now that both are 100% ready
+      const { isAiSpeaking } = useInterviewStore.getState();
+      if (!isAiSpeaking) setIsListening(true);
+
+      audioChunksRef.current = [];
+      const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      mediaRecorder.onstop = () => {
+        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+        const reader = new FileReader();
+        reader.readAsDataURL(blob);
+        reader.onloadend = () => {
+          const base64data = (reader.result as string).split(",")[1];
+          if (pendingTextRef.current) {
+            submitCandidateAnswer(pendingTextRef.current, base64data);
+            pendingTextRef.current = null;
           }
-          if (audioContext.state === "suspended") await audioContext.resume().catch(() => {});
+        };
+      };
 
-          const source = audioContext.createMediaStreamSource(stream);
-          sourceRef.current = source;
-          const processor = audioContext.createScriptProcessor(4096, 1, 1);
-          processorRef.current = processor;
+      mediaRecorder.start();
 
-          source.connect(processor);
-          processor.connect(audioContext.destination);
-          
-          processor.onaudioprocess = (e) => {
-            if (ws.readyState === WebSocket.OPEN) {
-              // 3. CONTINUOUS STREAM: Send audio 24/7. NEVER stop or send 0s. 
-              // This keeps VAD perfectly calibrated so first words are NEVER cut off.
-              const inputData = e.inputBuffer.getChannelData(0);
-              const pcm16 = new Int16Array(inputData.length);
-              for (let i = 0; i < inputData.length; i++) {
-                pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
-              }
-              ws.send(pcm16.buffer);
-            }
-          };
+      let audioContext = audioContextRef.current;
+      if (!audioContext || audioContext.state === "closed") {
+        audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+        audioContextRef.current = audioContext;
+      }
+      if (audioContext.state === "suspended") await audioContext.resume().catch(() => {});
 
-        } catch (err) {
-          console.error("[Speech] Mic Access Error:", err);
-          isConnectingRef.current = false;
+      const source = audioContext.createMediaStreamSource(stream);
+      sourceRef.current = source;
+      const processor = audioContext.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      source.connect(processor);
+      processor.connect(audioContext.destination);
+
+      processor.onaudioprocess = (e) => {
+        if (connectedWs.readyState === WebSocket.OPEN) {
+          const inputData = e.inputBuffer.getChannelData(0);
+          const pcm16 = new Int16Array(inputData.length);
+          for (let i = 0; i < inputData.length; i++) {
+            pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
+          }
+          connectedWs.send(pcm16.buffer);
         }
       };
 
-      ws.onmessage = (event) => {
+      connectedWs.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === "InterviewControl" && data.action === "SubmitAnswer") {
             const { isAiThinking, isAiSpeaking } = useInterviewStore.getState();
-            if (isAiThinking || isAiSpeaking) return; // Block ghost submissions
+            if (isAiThinking || isAiSpeaking) return;
 
             pendingTextRef.current = data.text;
-            // Stop recording this turn to trigger the upload
-            if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-              mediaRecorderRef.current.stop();
-            } else {
-              submitCandidateAnswer(data.text);
-              pendingTextRef.current = null;
-            }
-            // Notice: We NO LONGER pause/mute the mic here. It stays alive.
-            
+            // KILL THE MIC INSTANTLY to free the Bluetooth profile for the AI voice
+            stopListening();
+
           } else if (data.type === "InterviewControl" && data.action === "KillSession") {
             stopListening();
             window.location.href = "/";
           } else if (data.type === "LiveTranscript" && data.text) {
             const { isAiSpeaking, isAiThinking } = useInterviewStore.getState();
-            // Only update UI transcript if the candidate is meant to be speaking
             if (!isAiSpeaking && !isAiThinking) {
               setLiveText(data.text);
             }
@@ -191,7 +180,7 @@ export const useSpeech = () => {
         } catch (e) {}
       };
 
-      ws.onclose = () => {
+      connectedWs.onclose = () => {
         wsRef.current = null;
         setIsListening(false);
         isConnectingRef.current = false;
@@ -200,8 +189,9 @@ export const useSpeech = () => {
     } catch (error) {
       console.error("[Speech] Setup Error:", error);
       isConnectingRef.current = false;
+      setIsListening(false);
     }
-  }, [setLiveText, setIsListening, submitCandidateAnswer]);
+  }, [setLiveText, setIsListening, submitCandidateAnswer, stopListening]);
 
   const startListening = useCallback(() => {
     startListeningInternal();
@@ -210,12 +200,8 @@ export const useSpeech = () => {
   const speak = useCallback(
     async (text: string, messageId?: string, voiceModel?: string, audioBase64?: string) => {
       setAiSpeaking(true);
-      setIsListening(false); // Visually update the UI to show it's the AI's turn
+      setIsListening(false); 
       const lockId = ++speechLockRef.current;
-
-      // FIX: WARM UP THE PIPELINE! 
-      // This was missing. We must trigger the background mic connection when the interview starts.
-      startListeningInternal();
 
       try {
         const audio = ((window as any)._globalAiAudio as HTMLAudioElement) || new Audio();
@@ -224,29 +210,29 @@ export const useSpeech = () => {
         if (audioBase64) {
           audio.src = `data:audio/mp3;base64,${audioBase64}`;
         } else {
-          const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || "http://localhost:8787").replace(/\/$/, "");
+          const rawBackendUrl = (import.meta.env.VITE_USE_LOCAL_BACKEND === "true" 
+            ? import.meta.env.VITE_LOCAL_BACKEND_URL 
+            : import.meta.env.VITE_BACKEND_URL) || "http://localhost:8787";
+          const cleanUrl = rawBackendUrl.endsWith('/') ? rawBackendUrl.slice(0, -1) : rawBackendUrl;
+          
           audio.src = messageId 
-            ? `${BACKEND_URL}/api/audio/${messageId}?voice=${voiceModel || 'aura-2-thalia-en'}`
-            : `${BACKEND_URL}/api/tts?text=${encodeURIComponent(text)}&voice=${voiceModel || 'aura-2-thalia-en'}`;
+            ? `${cleanUrl}/api/audio/${messageId}?voice=${voiceModel || 'aura-2-thalia-en'}`
+            : `${cleanUrl}/api/tts?text=${encodeURIComponent(text)}&voice=${voiceModel || 'aura-2-thalia-en'}`;
           audio.crossOrigin = "anonymous";
         }
 
         audio.onended = () => {
           if (speechLockRef.current !== lockId) return;
           setAiSpeaking(false);
-          setIsListening(true); // Visually turn the mic back on for the candidate's turn
 
-          // Restart recording for the candidate's next answer
-          if (mediaRecorderRef.current && mediaRecorderRef.current.state === "inactive") {
-            audioChunksRef.current = [];
-            mediaRecorderRef.current.start();
-          }
+          // Start the mic and WS concurrently EXACTLY when the AI finishes speaking
+          startListeningInternal();
         };
 
         audio.onerror = () => {
           if (speechLockRef.current !== lockId) return;
           setAiSpeaking(false);
-          setIsListening(true);
+          startListeningInternal();
         };
 
         try {
@@ -259,7 +245,7 @@ export const useSpeech = () => {
         console.error("[Speech] Audio Error:", err);
         if (speechLockRef.current !== lockId) return;
         setAiSpeaking(false);
-        setIsListening(true);
+        startListeningInternal();
       }
     },
     [setAiSpeaking, setIsListening, startListeningInternal]
