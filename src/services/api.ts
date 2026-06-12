@@ -64,6 +64,52 @@ export const api = {
     return data;
   },
 
+  async streamMessage(
+    interviewId: string,
+    message: string,
+    base64Audio: string | undefined,
+    clientId: string | undefined,
+    onText: (chunk: string) => void,
+    onAudio: (base64Chunk: string) => void,
+    onEnd: () => void
+  ): Promise<void> {
+    const res = await fetch(`${BACKEND_URL}/api/chat/${interviewId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, base64Audio, clientId }),
+    });
+
+    if (!res.ok) throw new Error("Failed to start stream");
+
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("No reader");
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || "";
+
+      for (const part of parts) {
+        if (part.startsWith('data: ')) {
+          try {
+            const data = JSON.parse(part.slice(6));
+            if (data.type === 'text') onText(data.data);
+            if (data.type === 'audio') onAudio(data.data);
+            if (data.type === 'end') {
+              onEnd();
+              return;
+            }
+          } catch (e) {}
+        }
+      }
+    }
+  },
+
   async endInterview(
     interviewId: string,
     clientId?: string

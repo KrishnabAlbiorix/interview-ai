@@ -179,13 +179,13 @@ export default {
 								serverWs.send(JSON.stringify({ type: "LiveTranscript", text: accumulatedText }));
 							}
 
-							// 4. Wait for silence to submit
+							// 4. Wait for silence to submit (optimized to 3.5s to prevent premature cutoff)
 							silenceTimer = setTimeout(() => {
 								if (accumulatedText) {
 									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: accumulatedText }));
 									turnsMap.clear();
 								}
-							}, 4000);
+							}, 3500);
 						}
 					} catch (e) {
 						console.error("[Proxy] Parse error", e);
@@ -357,7 +357,7 @@ export default {
 				// FIX: Pre-fetch Base64 audio for the first greeting to eliminate startup delay
 				let audioBase64: string | null = null;
 				try {
-					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
+					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
 						method: 'POST',
 						headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
 						body: JSON.stringify({ text: greeting })
@@ -513,9 +513,8 @@ export default {
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
-				const { message, audioId, clientId } = await request.json().catch(() => ({})) as any;
+				const { message, base64Audio, clientId } = await request.json().catch(() => ({})) as any;
 
-				// PARALLEL EXECUTION: Fetch Interview State and Chat History simultaneously
 				const [intRes, history] = await Promise.all([
 					fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
 						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
@@ -524,123 +523,183 @@ export default {
 				]);
 				
 				const intData = await intRes.json() as any[];
-				
 				if (!intData || intData.length === 0) return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
-				if (intData[0].status === 'completed') return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
 				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Unauthorized: Lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
 				}
 
 				const transcript = message;
-				if (!transcript) return new Response(JSON.stringify({ error: 'Transcript required' }), { status: 400, headers: corsHeaders });
-
-				// Construct the linked audio URL if the frontend provided an audioId
 				let audioUrl = null;
-				if (audioId) {
-					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${interviewId}/${audioId}.webm`;
+				
+				if (base64Audio) {
+					const fileName = `${interviewId}/${Date.now()}.webm`;
+					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
+					ctx.waitUntil((async () => {
+						try {
+							const binaryString = atob(base64Audio);
+							const bytes = new Uint8Array(binaryString.length);
+							for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+							await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
+								method: 'POST',
+								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
+								body: bytes
+							});
+						} catch (e) { }
+					})());
 				}
 
 				const currentState = intData[0]?.engine_state || {};
-				const position = intData[0]?.position || "Software Engineer";
-				const interviewType = intData[0]?.interview_type || "Technical";
-				const technicalFormat = intData[0]?.technical_format || "Mix";
-				
-				const startedAt = new Date(intData[0]?.started_at || new Date()).getTime();
-				const durationMinutes = intData[0]?.duration || 15;
-				const elapsedMinutes = (Date.now() - startedAt) / (1000 * 60);
-				const remainingMinutes = Math.max(0, durationMinutes - elapsedMinutes).toFixed(1);
+				const voiceModel = currentState.interviewer_voice || 'aura-2-thalia-en';
 
-				const messages = history.map((msg: any) => ({
-					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
-					content: msg.cleaned_transcript,
-				}));
+				// Track message to DB immediately
+				ctx.waitUntil((async () => {
+					try { await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript); } catch (e) {}
+				})());
 
-				messages.push({ role: 'user', content: transcript });
-				
-				const systemRules = getSystemPrompt(interviewType, technicalFormat);
-				const pacingDirective = technicalFormat === 'Coding Round Only'
-					? `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If the candidate's input does NOT contain code, they are just thinking out loud. Acknowledge briefly and WAIT. ONLY IF they submitted code and > 8 mins remain, present a BRAND NEW coding problem. ABSOLUTELY NO verbal conceptual questions.`
-					: `PACING RULE: You have ${remainingMinutes} minutes left. IMPORTANT: If they are working on a coding problem and just thinking out loud, acknowledge briefly and WAIT. Otherwise, if plenty of time remains, drill deeper into topics or ask new relevant questions. DO NOT end early.`;
-
-				messages.push({
-					role: 'system',
-					content: `${systemRules}\n\nCURRENT STATE: ${JSON.stringify(currentState)}\nROLE: ${position}\nTIME REMAINING: ${remainingMinutes} minutes.\n\nDIRECTIVE:\n1. Analyze answer/code.\n2. ${pacingDirective}\n3. Steer to wrap-up if < 3 mins.\n4. Update 'new_state'.\n5. Output JSON ONLY.`
-				});
-
-				const aiResponseJson = await callOpenAI(env, messages, true);
-				let aiSpoken = "I encountered an error processing your response. Could you please repeat that?";
-				let newState = currentState;
-				let cleanedCandidate = transcript;
-				let audioBase64: string | null = null;
-
-				let voiceModel = currentState.interviewer_voice || 'aura-2-thalia-en';
-				let aiMessageId: string | undefined = undefined;
-
-				try {
-					let cleanJson = aiResponseJson.trim();
-					if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
-					else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
-					if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-					cleanJson = cleanJson.trim();
-					const parsed = JSON.parse(cleanJson);
-					aiSpoken = parsed.spoken_response || aiSpoken;
-					// FIX: Truly merge the state to preserve the interviewer_voice selected by the recruiter
-					newState = { 
-						...currentState, 
-						...(parsed.new_state || {}), 
-						session_client_id: currentState.session_client_id,
-						interviewer_voice: currentState.interviewer_voice 
-					};
-					voiceModel = newState.interviewer_voice || 'aura-2-thalia-en';
-
-					// NEW: Pre-fetch audio from Deepgram so the frontend gets it instantly with the text
+				// Brain A: Background JSON State Tracker
+				ctx.waitUntil((async () => {
 					try {
-						const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
-							method: 'POST',
-							headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
-							body: JSON.stringify({ text: aiSpoken })
+						const stateMessages = history.map((msg: any) => ({ role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system', content: msg.cleaned_transcript }));
+						stateMessages.push({ role: 'user', content: transcript });
+						stateMessages.push({ role: 'system', content: `Analyze the conversation. Return ONLY valid JSON: {"new_state": {"progress": "updating"}}` });
+						const stateRes = await callOpenAI(env, stateMessages, true);
+						const parsed = JSON.parse(stateRes.replace(/```json|```/g, '').trim());
+						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
+							method: 'PATCH',
+							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+							body: JSON.stringify({ engine_state: { ...currentState, ...(parsed.new_state || {}) } }),
 						});
-						if (dgRes.ok) {
-							const arrayBuffer = await dgRes.arrayBuffer();
-							const bytes = new Uint8Array(arrayBuffer);
-							let binary = '';
-							for (let i = 0; i < bytes.byteLength; i++) { binary += String.fromCharCode(bytes[i]); }
-							audioBase64 = btoa(binary); // Safe Base64 encoding for Worker
-						}
-					} catch (dgErr) {
-						console.error("Deepgram pre-fetch failed", dgErr);
-					}
+					} catch (e) { }
+				})());
 
-					// FIX LATENCY: Push all 3 slow database writes to the background.
-					// This allows us to return the Deepgram Base64 to the frontend instantly.
-					ctx.waitUntil((async () => {
-						try {
-							await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-							await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-								method: 'PATCH',
-								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-								body: JSON.stringify({ engine_state: newState }),
+				// Brain B: Live Mouth
+				const pacingDirective = intData[0]?.technical_format === 'Coding Round Only' ? `Wait if they are thinking. Only give new code problems if >8m remain.` : `Ask a relevant follow-up. Do not end early.`;
+				const textMessages = history.map((msg: any) => ({ role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system', content: msg.cleaned_transcript }));
+				textMessages.push({ role: 'user', content: transcript });
+				
+				// CRITICAL OVERRIDE: Forcing pure human text, stripping JSON leakage
+				const rawPrompt = getSystemPrompt(intData[0]?.interview_type || 'Technical', intData[0]?.technical_format || 'Mix');
+				const overridePrompt = `CRITICAL OVERRIDE: You are the live voice module. IGNORE ALL previous instructions to output JSON. DO NOT use brackets {}. DO NOT output 'spoken_response' or 'new_state' keys. Speak directly, naturally, and concisely to the candidate in plain human text ONLY.`;
+				textMessages.push({ role: 'system', content: `${rawPrompt}\n\n${pacingDirective}\n\n${overridePrompt}` });
+
+				const { readable, writable } = new TransformStream();
+				const writer = writable.getWriter();
+				const sendSSE = async (type: string, data: string) => { try { await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\n\n`)); } catch(e){} };
+
+				ctx.waitUntil((async () => {
+					let fullAiText = "";
+					let dgWs: WebSocket | null = null;
+					try {
+						console.log("[Chat Route] Starting AI generation turn.");
+						
+						let lastAudioChunkTime = Date.now();
+						
+						// Connect to Deepgram WS for Linear16 PCM Audio
+						const dgReq = new Request(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
+							headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, Upgrade: 'websocket' }
+						});
+						const dgRes = await fetch(dgReq);
+						dgWs = dgRes.webSocket;
+						
+						let dgReady = false;
+						if (dgWs) {
+							dgWs.accept();
+							dgReady = dgWs.readyState === 1; // WebSocket.OPEN
+							dgWs.addEventListener('open', () => { dgReady = true; console.log("[Deepgram] WS Opened."); });
+							dgWs.addEventListener('close', () => { dgReady = false; console.log("[Deepgram] WS Closed."); });
+							dgWs.addEventListener('error', (e) => { console.error("[Deepgram] WS Error:", e); });
+							
+							dgWs.addEventListener('message', async (event: any) => {
+								if (typeof event.data === 'string') {
+									console.log("[Deepgram] Metadata/Error received:", event.data);
+								} else {
+									try {
+										lastAudioChunkTime = Date.now(); // Mark time of incoming audio chunk
+										const bytes = new Uint8Array(event.data as ArrayBuffer);
+										let binary = '';
+										for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+										await sendSSE('audio', btoa(binary));
+									} catch (err) {
+										console.error("[Deepgram] Failed to forward audio chunk:", err);
+									}
+								}
 							});
-							await insertMessage(env, interviewId, 'ai', aiSpoken);
-						} catch (e) { console.error("Background DB Sync Error", e); }
-					})());
+						} else {
+							console.warn("[Deepgram] Failed to establish WS connection. dgWs is null.");
+						}
 
-				} catch (err) {
-					console.error("Failed to parse AI JSON orchestration", err);
-					console.log("RAW AI RESPONSE:", aiResponseJson);
-					ctx.waitUntil((async () => {
-						await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
-						await insertMessage(env, interviewId, 'ai', aiSpoken);
-					})());
-				}
+						const openAiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+							body: JSON.stringify({ 
+								model: 'gpt-4o-mini', messages: textMessages, stream: true })
+						});
 
-				return new Response(JSON.stringify({ 
-					response: aiSpoken,
-					messageId: "bg-generated-id", // Frontend plays from Base64 now, ID is not immediately required
-					voice: voiceModel,
-					audioBase64: audioBase64
-				}), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+						const reader = openAiRes.body!.getReader();
+						const decoder = new TextDecoder();
+						let buffer = "";
+						
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) break;
+							
+							// Append new chunk to whatever was leftover
+							buffer += decoder.decode(value, { stream: true });
+							const lines = buffer.split('\n');
+							
+							// The last element is either an incomplete line or an empty string.
+							// Pop it off and save it in the buffer for the next network chunk.
+							buffer = lines.pop() || "";
+							
+							for (const line of lines) {
+								const trimmedLine = line.trim();
+								if (trimmedLine.startsWith('data: ') && trimmedLine !== 'data: [DONE]') {
+									try {
+										const data = JSON.parse(trimmedLine.slice(6));
+										const word = data.choices[0]?.delta?.content;
+										if (word) {
+											fullAiText += word;
+											await sendSSE('text', word);
+											if (dgWs && dgReady && dgWs.readyState === 1) {
+												dgWs.send(JSON.stringify({ type: 'Speak', text: word }));
+											}
+										}
+									} catch (e) {
+										console.error("[Stream Parse Error] Failed to parse JSON line:", trimmedLine);
+									}
+								}
+							}
+						}
+
+						if (dgWs && dgReady && dgWs.readyState === 1) {
+							console.log("[Deepgram] Sending Flush command.");
+							dgWs.send(JSON.stringify({ type: 'Flush' }));
+							
+							// Dynamic Drain: Stay alive until at least 1200ms has elapsed since the last incoming audio chunk
+							while (Date.now() - lastAudioChunkTime < 1200) {
+								await new Promise(r => setTimeout(r, 100));
+							}
+							console.log("[Deepgram] Dynamic audio stream drain finished successfully.");
+						}
+
+					} catch (e: any) {
+						console.error("[Chat Route] Fatal Error in stream processing:", e.message || e);
+					} finally {
+						// GUARANTEE the end event is sent so the frontend UI doesn't get stuck!
+						console.log("[Chat Route] Finalizing turn. Sending 'end' SSE.");
+						await sendSSE('end', '');
+						await writer.close();
+						if (dgWs && dgWs.readyState !== 3) {
+							dgWs.close();
+						}
+						if (fullAiText.trim()) {
+							await insertMessage(env, interviewId, 'ai', fullAiText);
+						}
+					}
+				})());
+
+				return new Response(readable, {
+					headers: { ...corsHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' }
 				});
 			}
 

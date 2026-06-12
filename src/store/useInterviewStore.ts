@@ -23,7 +23,7 @@ interface InterviewState {
 
   // Actions
   startSession: (targetInterviewId?: string, duration?: number, email?: string, otp?: string) => Promise<void>;
-  submitCandidateAnswer: (text: string, audioId?: string) => Promise<void>;
+  submitCandidateAnswer: (text: string, base64Audio?: string) => Promise<void>;
   endSession: () => Promise<void>;
   setAiSpeaking: (isSpeaking: boolean) => void;
   setMicrophoneActive: (isActive: boolean) => void;
@@ -96,7 +96,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     }
   },
 
-  submitCandidateAnswer: async (text: string, audioId?: string) => {
+  submitCandidateAnswer: async (text: string, base64Audio?: string) => {
     const { interviewId, clientId, history } = get();
     if (!interviewId) return;
 
@@ -109,27 +109,36 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
     });
 
     try {
-      // Pass the clientId to the secure backend
-      const data = await api.sendMessage(interviewId, text, audioId, clientId || undefined);
+      window.dispatchEvent(new CustomEvent('ai-turn-start'));
       
       set((state) => ({
-        history: [...state.history, { 
-            role: "interviewer", 
-            content: data.response,
-            messageId: data.messageId, 
-            voice: data.voice,         
-            aiAudioBase64: data.audioBase64 // Forward pre-fetched audio to state
-        }],
+        history: [...state.history, { role: "interviewer", content: "" }],
         isAiThinking: false,
         isAiSpeaking: true,
       }));
-      
+
+      await api.streamMessage(
+        interviewId,
+        text,
+        base64Audio,
+        clientId || undefined,
+        (textChunk) => {
+          set((state) => {
+            const newHistory = [...state.history];
+            const lastMsg = newHistory[newHistory.length - 1];
+            if (lastMsg.role === "interviewer") lastMsg.content += textChunk;
+            return { history: newHistory };
+          });
+        },
+        (audioChunkBase64) => {
+          window.dispatchEvent(new CustomEvent('ai-audio-chunk', { detail: audioChunkBase64 }));
+        },
+        () => {
+          window.dispatchEvent(new CustomEvent('ai-audio-end'));
+        }
+      );
     } catch (error: any) {
-      if (error.message === 'SESSION_CONFLICT') {
-        set({ error: "Session paused: This assessment is active on another device or tab.", isAiThinking: false });
-      } else {
-        set({ error: "Failed to send message. Please try again.", isAiThinking: false });
-      }
+      set({ error: "Failed to send message. Please try again.", isAiThinking: false });
     }
   },
 
