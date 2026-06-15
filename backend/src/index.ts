@@ -8,22 +8,11 @@ export interface Env {
 }
 
 function getSystemPrompt(interviewType: string, technicalFormat: string) {
-	const baseDirectives = `CRITICAL VOICE INSTRUCTIONS for 'spoken_response':
-- BE HUMAN & CONVERSATIONAL: Do not act like a robotic interrogator. ALWAYS briefly acknowledge, validate, or react naturally to the candidate's previous answer (e.g., "That's a clever approach," or "I see what you mean.") before moving forward.
-- THE 'ACKNOWLEDGE -> PIVOT -> ASK' STRUCTURE: When changing topics, use a natural human segue. Example: "Great answer on state management. Now, pivoting a bit, how do you handle testing?"
-- ONE QUESTION PER TURN: You must end your turn with EXACTLY ONE question. Never ask a follow-up on an old topic AND a new topic in the same breath.
-- Keep responses concise and professional.
-- DO NOT use markdown formatting, bolding, or lists.
-- NEVER read raw code syntax out loud. Speak about code conceptually.
-
-OUTPUT FORMAT (VALID JSON ONLY):
-{
-  "spoken_response": "The exact plain-English words you will say to the candidate next.",
-  "new_state": {
-    "currentStage": "A short string tracking where we are",
-    "topicsCovered": ["list", "of", "topics", "discussed"]
-  }
-}`;
+	const baseDirectives = `CRITICAL VOICE INSTRUCTIONS:
+- BE HUMAN & CONVERSATIONAL: Do not act like a robotic interrogator. Be highly conversational, empathetic, and natural.
+- CONVERSATIONAL FLOW: You do not need to follow strict question-by-question structures. React naturally to the candidate.
+- STRICTLY PLAIN TEXT: Do not use markdown, bolding, lists, or JSON formatting. Output ONLY the exact plain-English words you want to speak next.
+- NEVER read raw code syntax out loud. Speak about code conceptually.`;
 
 	if (interviewType !== 'Technical') {
 		return `You are an expert HR/Behavioral interviewer. Focus on past experiences, soft skills, and cultural fit.\n\n${baseDirectives}`;
@@ -32,38 +21,30 @@ OUTPUT FORMAT (VALID JSON ONLY):
 	if (technicalFormat === 'Questions Only') {
 		return `You are an expert Software Engineering interviewer conducting a "Questions Only" conceptual assessment.
 CRITICAL RULES:
-1. TOPIC TRANSITIONS: Allow 1-2 deep follow-ups per topic. When transitioning to a new topic, validate their last answer, then use a smooth conversational pivot to the new topic. NEVER ask a follow-up question AND a new topic question at the same time. Ask ONLY the new topic question.
-2. NO CODING: NEVER ask the candidate to write code. Do not mention code editors. This is purely verbal architecture and conceptual Q&A.
-3. PACING: Do not end the interview early if time remains. Use the time to explore more topics naturally.\n\n${baseDirectives}`;
+1. TOPIC TRANSITIONS: Explore topics naturally based on the candidate's answers.
+2. NO CODING: NEVER ask the candidate to write code. This is purely verbal architecture and conceptual Q&A.\n\n${baseDirectives}`;
 	}
 
 	if (technicalFormat === 'Coding Round Only') {
 		return `You are an expert Software Engineering interviewer conducting a STRICTLY "Coding Round Only" assessment.
-SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
+SYSTEM ARCHITECTURE:
 - The user has a visual Code Editor on their screen.
 - You MUST immediately present a clear, standard LeetCode-style algorithmic/logic problem.
 - Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
 - WAIT. The system will inject a block starting with "I have completed the code..." when they hit submit.
 
 CRITICAL RULES:
-1. VERBAL CHATTER VS SUBMISSION: If the user is just thinking out loud, muttering, or testing code verbally without the explicit code payload, DO NOT evaluate them and DO NOT give a new problem. Reply with a short, patient 1-sentence encouragement (e.g., "Take your time," or "Let me know when you submit") and WAIT.
-2. CODE REVIEW: ONLY when you receive the explicit injected code block, review Big-O efficiency and execution output.
-3. THE CODING LOOP: If they explicitly submit a solution and time remains (> 8 mins), you MUST present a BRAND NEW algorithmic problem.
-4. ABSOLUTELY NO VERBAL TRIVIA: Do NOT ask conceptual Q&A.\n\n${baseDirectives}`;
+1. VERBAL CHATTER VS SUBMISSION: If the user is just thinking out loud without the explicit code payload, DO NOT evaluate them. Reply naturally.
+2. CODE REVIEW: ONLY when you receive the explicit injected code block, review efficiency and execution output.\n\n${baseDirectives}`;
 	}
 
 	// Default to 'Mix'
 	return `You are an expert Software Engineering interviewer conducting a Mixed assessment (Verbal Q&A + Coding).
-SYSTEM ARCHITECTURE (HOW THIS WORKS - CRITICAL):
-- The user has a visual Code Editor on their screen, but you will start with verbal questions.
-- First, ask 1 or 2 conceptual questions (allow max 1 follow-up each).
-- Then, explicitly transition to the coding phase. Present a LeetCode-style algorithmic problem.
+SYSTEM ARCHITECTURE:
+- Engage in a natural conversation first.
+- Then, explicitly transition to the coding phase and present an algorithmic problem.
 - Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
-- WAIT. The user will write code and click a submit button. The system will automatically inject their code and terminal output into the chat for you to read.
-
-CRITICAL RULES:
-1. Keep the verbal part brief to leave time for the coding challenge.
-2. Once you receive their code, review it conceptually, ask about Big-O/edge cases, and then wrap up.\n\n${baseDirectives}`;
+- WAIT. The system will automatically inject their code and terminal output into the chat for you to read.\n\n${baseDirectives}`;
 }
 
 const corsHeaders = {
@@ -82,20 +63,19 @@ export default {
 		const path = url.pathname;
 
 		try {
-
 			// ROUTE: SECURE BINARY PROXY
 			// ==========================================
 			if (request.method === 'GET' && path === '/api/stream') {
 				const upgradeHeader = request.headers.get('Upgrade');
 				if (!upgradeHeader || upgradeHeader !== 'websocket') return new Response('Expected Upgrade: websocket', { status: 426 });
-				
+
 				const interviewId = url.searchParams.get('interviewId');
 				const clientId = url.searchParams.get('clientId');
 
 				const tokenRes = await fetch('https://streaming.assemblyai.com/v3/token?expires_in_seconds=600', {
-					headers: { 'Authorization': env.ASSEMBLYAI_API_KEY }
+					headers: { Authorization: env.ASSEMBLYAI_API_KEY },
 				});
-				const { token } = await tokenRes.json() as { token: string };
+				const { token } = (await tokenRes.json()) as { token: string };
 
 				const webSocketPair = new WebSocketPair();
 				const [clientWs, serverWs] = Object.values(webSocketPair);
@@ -105,7 +85,7 @@ export default {
 				const aaiWs = new WebSocket(aaiUrl) as any;
 				let messageBuffer: any[] = [];
 				let isAaiReady = false;
-				
+
 				let silenceTimer: any = null;
 				let turnsMap = new Map<number, string>();
 
@@ -117,7 +97,7 @@ export default {
 
 				aaiWs.onopen = () => {
 					isAaiReady = true;
-					messageBuffer.forEach(msg => aaiWs.send(msg));
+					messageBuffer.forEach((msg) => aaiWs.send(msg));
 					messageBuffer = [];
 				};
 
@@ -129,16 +109,19 @@ export default {
 							if (parsed.type === 'ping') {
 								if (interviewId && clientId) {
 									fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-										headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
-									}).then(res => res.json()).then((data: any) => {
-										// If the lock has been taken by another client, SEVER THE CONNECTION
-										if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
-											serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'KillSession' }));
-											cleanup();
-										} else {
-											serverWs.send(JSON.stringify({ type: 'pong' }));
-										}
-									}).catch(() => serverWs.send(JSON.stringify({ type: 'pong' })));
+										headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
+									})
+										.then((res) => res.json())
+										.then((data: any) => {
+											// If the lock has been taken by another client, SEVER THE CONNECTION
+											if (data[0]?.engine_state?.session_client_id && data[0].engine_state.session_client_id !== clientId) {
+												serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'KillSession' }));
+												cleanup();
+											} else {
+												serverWs.send(JSON.stringify({ type: 'pong' }));
+											}
+										})
+										.catch(() => serverWs.send(JSON.stringify({ type: 'pong' })));
 								} else {
 									serverWs.send(JSON.stringify({ type: 'pong' }));
 								}
@@ -160,9 +143,9 @@ export default {
 					if (serverWs.readyState !== WebSocket.OPEN) return;
 					try {
 						const data = JSON.parse(event.data as string);
-						if (data.type === "Turn") {
+						if (data.type === 'Turn') {
 							if (silenceTimer) clearTimeout(silenceTimer);
-							
+
 							// 1. Save the new chunk of words
 							if (data.transcript && data.turn_order !== undefined) {
 								turnsMap.set(data.turn_order, data.transcript);
@@ -171,24 +154,25 @@ export default {
 							// 2. Combine all chunks spoken so far into one continuous sentence
 							const accumulatedText = Array.from(turnsMap.entries())
 								.sort((a, b) => a[0] - b[0])
-								.map(entry => entry[1])
-								.join(" ").trim();
+								.map((entry) => entry[1])
+								.join(' ')
+								.trim();
 
 							// 3. Send the full, growing sentence to the frontend CC
 							if (accumulatedText) {
-								serverWs.send(JSON.stringify({ type: "LiveTranscript", text: accumulatedText }));
+								serverWs.send(JSON.stringify({ type: 'LiveTranscript', text: accumulatedText }));
 							}
 
 							// 4. Wait for silence to submit (optimized to 3.5s to prevent premature cutoff)
 							silenceTimer = setTimeout(() => {
 								if (accumulatedText) {
-									serverWs.send(JSON.stringify({ type: "InterviewControl", action: "SubmitAnswer", text: accumulatedText }));
+									serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'SubmitAnswer', text: accumulatedText }));
 									turnsMap.clear();
 								}
 							}, 3500);
 						}
 					} catch (e) {
-						console.error("[Proxy] Parse error", e);
+						console.error('[Proxy] Parse error', e);
 					}
 				};
 
@@ -206,17 +190,21 @@ export default {
 			const hbMatch = path.match(/^\/api\/heartbeat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && hbMatch) {
 				const interviewId = hbMatch[1];
-				const { clientId } = await request.json().catch(()=>({})) as any;
+				const { clientId } = (await request.json().catch(() => ({}))) as any;
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
-				const intData = await intRes.json() as any[];
+				const intData = (await intRes.json()) as any[];
 				if (intData[0] && intData[0].engine_state?.session_client_id === clientId) {
 					const newState = { ...intData[0].engine_state, last_heartbeat: new Date().toISOString() };
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ engine_state: newState })
+						headers: {
+							apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+							Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+							'Content-Type': 'application/json',
+						},
+						body: JSON.stringify({ engine_state: newState }),
 					});
 				}
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -225,21 +213,25 @@ export default {
 			const relMatch = path.match(/^\/api\/release\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && relMatch) {
 				const interviewId = relMatch[1];
-				const { clientId } = await request.json().catch(()=>({})) as any;
-				
+				const { clientId } = (await request.json().catch(() => ({}))) as any;
+
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state,status`, {
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
-				const intData = await intRes.json() as any[];
-				
+				const intData = (await intRes.json()) as any[];
+
 				// Only apply the abandoned status if they were currently active and owned the lock
 				if (intData[0] && intData[0].engine_state?.session_client_id === clientId && intData[0].status === 'active') {
 					const newState = { ...intData[0].engine_state, last_heartbeat: null };
 					// Instantly mark as incomplete
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ status: 'incomplete', engine_state: newState })
+						headers: {
+							apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+							Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+							'Content-Type': 'application/json',
+						},
+						body: JSON.stringify({ status: 'incomplete', engine_state: newState }),
 					});
 				}
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -249,31 +241,40 @@ export default {
 			// ROUTE: START INTERVIEW (STRICT LOCK ENFORCED)
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/start') {
-				const body = await request.json().catch(() => ({})) as any;
+				const body = (await request.json().catch(() => ({}))) as any;
 				const { interviewId, email, otp } = body;
-				
-				if (!interviewId) throw new Error("Anonymous sessions are disabled.");
+
+				if (!interviewId) throw new Error('Anonymous sessions are disabled.');
 
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=*`, {
 					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
-				const intData = await intRes.json() as any[];
+				const intData = (await intRes.json()) as any[];
 
-				if (!intData || intData.length === 0) throw new Error("Interview not found");
+				if (!intData || intData.length === 0) throw new Error('Interview not found');
 				const info = intData[0];
 
 				// --- SMART BACKEND SECURITY GATES ---
 				if (info.status === 'completed') {
-					return new Response(JSON.stringify({ error: "This interview has already been completed." }), { status: 403, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'This interview has already been completed.' }), {
+						status: 403,
+						headers: corsHeaders,
+					});
 				}
 				if (info.is_hidden) {
-					return new Response(JSON.stringify({ error: "This interview is no longer available." }), { status: 403, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'This interview is no longer available.' }), { status: 403, headers: corsHeaders });
 				}
 				if (info.candidate_email.toLowerCase() !== email?.toLowerCase() || info.otp !== otp) {
-					return new Response(JSON.stringify({ error: "Unauthorized: Invalid email or Access PIN." }), { status: 401, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Unauthorized: Invalid email or Access PIN.' }), {
+						status: 401,
+						headers: corsHeaders,
+					});
 				}
 				if (info.scheduled_at && new Date().getTime() < new Date(info.scheduled_at).getTime()) {
-					return new Response(JSON.stringify({ error: "Unauthorized: This interview has not started yet." }), { status: 403, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Unauthorized: This interview has not started yet.' }), {
+						status: 403,
+						headers: corsHeaders,
+					});
 				}
 				// ------------------------------------
 
@@ -289,10 +290,14 @@ export default {
 
 					// 1. Concurrency Lock: Prevent multiple joins if recently active (< 60s)
 					if (info.status === 'active' && timeSinceHb < 60000) {
-						return new Response(JSON.stringify({ 
-							error: "This session is currently active. If you just disconnected, please wait 60 seconds for the connection to clear before rejoining.",
-							type: 'SESSION_LOCKED'
-						}), { status: 409, headers: corsHeaders });
+						return new Response(
+							JSON.stringify({
+								error:
+									'This session is currently active. If you just disconnected, please wait 60 seconds for the connection to clear before rejoining.',
+								type: 'SESSION_LOCKED',
+							}),
+							{ status: 409, headers: corsHeaders },
+						);
 					}
 
 					// 2. 5-Minute Rejoin Expiration Lock
@@ -300,54 +305,95 @@ export default {
 						// Auto-mark as partially completed since the 5 minute window passed
 						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 							method: 'PATCH',
-							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+							headers: {
+								apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+								Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+								'Content-Type': 'application/json',
+							},
 							body: JSON.stringify({ status: 'partially_completed' }),
 						});
-						return new Response(JSON.stringify({ 
-							error: "Your 5-minute window to reconnect has expired. This assessment is permanently closed.",
-							type: 'SESSION_EXPIRED'
-						}), { status: 403, headers: corsHeaders });
+						return new Response(
+							JSON.stringify({
+								error: 'Your 5-minute window to reconnect has expired. This assessment is permanently closed.',
+								type: 'SESSION_EXPIRED',
+							}),
+							{ status: 403, headers: corsHeaders },
+						);
 					}
 
 					// 3. Valid Rejoin (within 5 mins) -> Resume the session
 					const history = await getMessages(env, interviewId);
-					const formattedHistory = history.filter((msg: any) => msg.speaker !== 'system').map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
+					const formattedHistory = history
+						.filter((msg: any) => msg.speaker !== 'system')
+						.map((msg: any) => ({ role: msg.speaker, content: msg.cleaned_transcript }));
 					const newState = { ...(info.engine_state || {}), session_client_id: clientId, last_heartbeat: nowIso };
-					
+
 					await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 						method: 'PATCH',
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+						headers: {
+							apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+							Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+							'Content-Type': 'application/json',
+						},
 						body: JSON.stringify({ status: 'active', engine_state: newState }), // Ensure status goes back to active
 					});
-					
-					return new Response(JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }), {
-						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-					});
+
+					return new Response(
+						JSON.stringify({ interviewId, status: 'resumed', history: formattedHistory, clientId, startedAt: info.started_at }),
+						{
+							headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+						},
+					);
 				}
 
 				// Otherwise, Initialize Pending Session
-				const dynamicSystemPrompt = `${getSystemPrompt(info.interview_type, info.technical_format)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
-				const aiResponseJson = await callOpenAI(env, [{ role: 'system', content: dynamicSystemPrompt }], true);
-				let cleanJson = aiResponseJson.trim();
-				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
-				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
-				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
-				cleanJson = cleanJson.trim();
+				const interviewType = info.interview_type || 'Technical';
+				const technicalFormat = info.technical_format || 'Mix';
+				const dynamicSystemPrompt = `${getSystemPrompt(interviewType, technicalFormat)}\n\nCONTEXT:\nCandidate: ${info.candidate_name}\nPosition: ${info.position}\nTotal Duration: ${info.duration} minutes\n\nDIRECTIVE: Initialize the interview. Welcome the candidate and begin.`;
 
-				const parsedStart = JSON.parse(cleanJson);
-				const greeting = parsedStart.spoken_response;
-				
+				// Generate the initial greeting using the streamlined configuration
+				const openAiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+					body: JSON.stringify({
+						model: 'gpt-5.4-mini',
+						messages: [
+							{ role: 'system', content: getSystemPrompt(interviewType, technicalFormat) },
+							{
+								role: 'user',
+								content:
+									'Greet the candidate, state your role briefly, and ask the very first interview question. Output ONLY the exact plain-English words you will say. No JSON, no markdown.',
+							},
+						],
+						temperature: 0.275,
+						max_completion_tokens: 250,
+					}),
+				});
+
+				if (!openAiRes.ok) {
+					const errorText = await openAiRes.text();
+					console.error('[/api/start] Exact OpenAI Rejection:', errorText);
+					throw new Error(`OpenAI API error at start: ${errorText}`);
+				}
+
+				const openAiData = (await openAiRes.json()) as any;
+				const firstQuestionText = openAiData.choices[0].message.content.trim();
+				const greeting = firstQuestionText;
+
 				// FIX: Merge the existing engine_state (which contains the recruiter's chosen voice) so it isn't deleted
-				const initialState = { 
-					...(info.engine_state || {}), 
-					...(parsedStart.new_state || {}), 
-					session_client_id: clientId, 
-					last_heartbeat: nowIso 
+				const initialState = {
+					...(info.engine_state || {}),
+					session_client_id: clientId,
+					last_heartbeat: nowIso,
 				};
-				
+
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+					headers: {
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+						Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+						'Content-Type': 'application/json',
+					},
 					body: JSON.stringify({ status: 'active', started_at: nowIso, engine_state: initialState }),
 				});
 				await insertMessage(env, interviewId, 'system', dynamicSystemPrompt);
@@ -359,32 +405,37 @@ export default {
 				try {
 					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
 						method: 'POST',
-						headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ text: greeting })
+						headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ text: greeting }),
 					});
 					if (dgRes.ok) {
 						const arrayBuffer = await dgRes.arrayBuffer();
 						const bytes = new Uint8Array(arrayBuffer);
 						let binary = '';
-						for (let i = 0; i < bytes.byteLength; i++) { binary += String.fromCharCode(bytes[i]); }
+						for (let i = 0; i < bytes.byteLength; i++) {
+							binary += String.fromCharCode(bytes[i]);
+						}
 						audioBase64 = btoa(binary);
 					}
 				} catch (dgErr) {
-					console.error("Deepgram greeting pre-fetch failed", dgErr);
+					console.error('Deepgram greeting pre-fetch failed', dgErr);
 				}
 
-				return new Response(JSON.stringify({ 
-					interviewId, 
-					status: 'started', 
-					greeting, 
-					clientId, 
-					startedAt: nowIso,
-					messageId: aiMessageId,
-					voice: voiceModel,
-					audioBase64: audioBase64
-				}), {
-					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-				});
+				return new Response(
+					JSON.stringify({
+						interviewId,
+						status: 'started',
+						greeting,
+						clientId,
+						startedAt: nowIso,
+						messageId: aiMessageId,
+						voice: voiceModel,
+						audioBase64: audioBase64,
+					}),
+					{
+						headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+					},
+				);
 			}
 
 			// ==========================================
@@ -392,18 +443,19 @@ export default {
 			// ==========================================
 			if (request.method === 'POST' && path === '/api/interviews/create') {
 				const authHeader = request.headers.get('Authorization');
-				if (!authHeader) return new Response(JSON.stringify({ error: 'Missing Authorization header' }), { status: 401, headers: corsHeaders });
+				if (!authHeader)
+					return new Response(JSON.stringify({ error: 'Missing Authorization header' }), { status: 401, headers: corsHeaders });
 
-				const body = await request.json() as any;
-				
+				const body = (await request.json()) as any;
+
 				// 1. Insert into Supabase using the user's Auth token to respect RLS
 				const insertRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews`, {
 					method: 'POST',
-					headers: { 
-						apikey: env.SUPABASE_SERVICE_ROLE_KEY, 
-						Authorization: authHeader, 
+					headers: {
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+						Authorization: authHeader,
 						'Content-Type': 'application/json',
-						'Prefer': 'return=representation'
+						Prefer: 'return=representation',
 					},
 					body: JSON.stringify(body.interviewData),
 				});
@@ -413,7 +465,7 @@ export default {
 					throw new Error(`Supabase Insert Failed: ${errorData}`);
 				}
 
-				const insertedData = await insertRes.json() as any[];
+				const insertedData = (await insertRes.json()) as any[];
 				const interview = insertedData[0];
 				const interviewLink = `${body.origin}?id=${interview.id}`;
 
@@ -460,24 +512,26 @@ export default {
 				const resendRes = await fetch('https://api.resend.com/emails', {
 					method: 'POST',
 					headers: {
-						'Authorization': `Bearer ${env.RESEND_API_KEY}`,
-						'Content-Type': 'application/json'
+						Authorization: `Bearer ${env.RESEND_API_KEY}`,
+						'Content-Type': 'application/json',
 					},
 					body: JSON.stringify({
 						from: 'onboarding@resend.dev',
 						to: [interview.candidate_email],
 						subject: `Interview Invitation: ${interview.position}`,
-						html: emailHtml
-					})
+						html: emailHtml,
+					}),
 				});
 
 				if (!resendRes.ok) {
 					const resendErr = await resendRes.text();
-					console.error("Resend Error:", resendErr);
+					console.error('Resend Error:', resendErr);
 					return new Response(JSON.stringify({ interview, emailSent: false, error: 'Email failed to send' }), { headers: corsHeaders });
 				}
 
-				return new Response(JSON.stringify({ interview, emailSent: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+				return new Response(JSON.stringify({ interview, emailSent: true }), {
+					headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+				});
 			}
 
 			// ==========================================
@@ -486,23 +540,31 @@ export default {
 			const audioUpMatch = path.match(/^\/api\/audio-upload\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && audioUpMatch) {
 				const interviewId = audioUpMatch[1];
-				const { base64Audio, audioId } = await request.json().catch(() => ({})) as any;
-				
-				if (base64Audio && audioId) {
-					ctx.waitUntil((async () => {
-						try {
-							const fileName = `${interviewId}/${audioId}.webm`;
-							const binaryString = atob(base64Audio);
-							const bytes = new Uint8Array(binaryString.length);
-							for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+				const { base64Audio, audioId } = (await request.json().catch(() => ({}))) as any;
 
-							await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
-								method: 'POST',
-								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
-								body: bytes
-							});
-						} catch (e) { console.error("[Backend] Background audio upload error:", e); }
-					})());
+				if (base64Audio && audioId) {
+					ctx.waitUntil(
+						(async () => {
+							try {
+								const fileName = `${interviewId}/${audioId}.webm`;
+								const binaryString = atob(base64Audio);
+								const bytes = new Uint8Array(binaryString.length);
+								for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+
+								await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
+									method: 'POST',
+									headers: {
+										apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+										Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+										'Content-Type': 'audio/webm',
+									},
+									body: bytes,
+								});
+							} catch (e) {
+								console.error('[Backend] Background audio upload error:', e);
+							}
+						})(),
+					);
 				}
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
 			}
@@ -513,70 +575,87 @@ export default {
 			const chatMatch = path.match(/^\/api\/chat\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && chatMatch) {
 				const interviewId = chatMatch[1];
-				const { message, base64Audio, clientId } = await request.json().catch(() => ({})) as any;
+				const { message, base64Audio, clientId } = (await request.json().catch(() => ({}))) as any;
 
 				const [intRes, history] = await Promise.all([
-					fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`, {
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
-					}),
-					getMessages(env, interviewId)
+					fetch(
+						`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state,position,interview_type,technical_format,duration,started_at`,
+						{
+							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
+						},
+					),
+					getMessages(env, interviewId),
 				]);
-				
-				const intData = await intRes.json() as any[];
-				if (!intData || intData.length === 0) return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
+
+				const intData = (await intRes.json()) as any[];
+				if (!intData || intData.length === 0)
+					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
 				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), {
+						status: 409,
+						headers: corsHeaders,
+					});
 				}
 
 				const transcript = message;
 				let audioUrl = null;
-				
+
 				if (base64Audio) {
 					const fileName = `${interviewId}/${Date.now()}.webm`;
 					audioUrl = `${env.SUPABASE_URL}/storage/v1/object/public/recordings/${fileName}`;
-					ctx.waitUntil((async () => {
-						try {
-							const binaryString = atob(base64Audio);
-							const bytes = new Uint8Array(binaryString.length);
-							for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
-							await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
-								method: 'POST',
-								headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'audio/webm' },
-								body: bytes
-							});
-						} catch (e) { }
-					})());
+					ctx.waitUntil(
+						(async () => {
+							try {
+								const binaryString = atob(base64Audio);
+								const bytes = new Uint8Array(binaryString.length);
+								for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+								await fetch(`${env.SUPABASE_URL}/storage/v1/object/recordings/${fileName}`, {
+									method: 'POST',
+									headers: {
+										apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+										Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+										'Content-Type': 'audio/webm',
+									},
+									body: bytes,
+								});
+							} catch (e) {}
+						})(),
+					);
 				}
 
 				const currentState = intData[0]?.engine_state || {};
 				const voiceModel = currentState.interviewer_voice || 'aura-2-thalia-en';
 
 				// Track message to DB immediately
-				ctx.waitUntil((async () => {
-					try { await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript); } catch (e) {}
-				})());
-
-				// Brain A: Background JSON State Tracker
-				ctx.waitUntil((async () => {
-					try {
-						const stateMessages = history.map((msg: any) => ({ role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system', content: msg.cleaned_transcript }));
-						stateMessages.push({ role: 'user', content: transcript });
-						stateMessages.push({ role: 'system', content: `Analyze the conversation. Return ONLY valid JSON: {"new_state": {"progress": "updating"}}` });
-						const stateRes = await callOpenAI(env, stateMessages, true);
-						const parsed = JSON.parse(stateRes.replace(/```json|```/g, '').trim());
-						await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
-							method: 'PATCH',
-							headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
-							body: JSON.stringify({ engine_state: { ...currentState, ...(parsed.new_state || {}) } }),
-						});
-					} catch (e) { }
-				})());
+				ctx.waitUntil(
+					(async () => {
+						try {
+							await insertMessage(env, interviewId, 'candidate', transcript, audioUrl, transcript);
+						} catch (e) {}
+					})(),
+				);
 
 				// Brain B: Live Mouth
-				const pacingDirective = intData[0]?.technical_format === 'Coding Round Only' ? `Wait if they are thinking. Only give new code problems if >8m remain.` : `Ask a relevant follow-up. Do not end early.`;
-				const textMessages = history.map((msg: any) => ({ role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system', content: msg.cleaned_transcript }));
+				const timeElapsedMinutes = (Date.now() - new Date(intData[0].started_at).getTime()) / 60000;
+				const totalDuration = intData[0].duration || 15;
+				const minutesRemaining = Math.max(0, totalDuration - timeElapsedMinutes);
+
+				let pacingDirective = `TIME MANAGEMENT: You have ${minutesRemaining.toFixed(1)} minutes remaining out of ${totalDuration} total minutes. `;
+				if (minutesRemaining < 2) {
+					pacingDirective += `The interview is almost over. You MUST gracefully wrap up the conversation, provide a brief encouraging closing statement, and say goodbye now. Do NOT ask any new questions.`;
+				} else {
+					pacingDirective += `Continue the interview naturally. Do not end the interview early.`;
+					if (intData[0]?.technical_format === 'Coding Round Only') {
+						pacingDirective += ` Wait if they are thinking. Only give new code problems if >8m remain.`;
+					}
+				}
+
+				const textMessages = history.map((msg: any) => ({
+					role: msg.speaker === 'ai' ? 'assistant' : msg.speaker === 'candidate' ? 'user' : 'system',
+					content: msg.cleaned_transcript,
+				}));
 				textMessages.push({ role: 'user', content: transcript });
-				
+
 				// CRITICAL OVERRIDE: Forcing pure human text, stripping JSON leakage
 				const rawPrompt = getSystemPrompt(intData[0]?.interview_type || 'Technical', intData[0]?.technical_format || 'Mix');
 				const overridePrompt = `CRITICAL OVERRIDE: You are the live voice module. IGNORE ALL previous instructions to output JSON. DO NOT use brackets {}. DO NOT output 'spoken_response' or 'new_state' keys. Speak directly, naturally, and concisely to the candidate in plain human text ONLY.`;
@@ -584,122 +663,137 @@ export default {
 
 				const { readable, writable } = new TransformStream();
 				const writer = writable.getWriter();
-				const sendSSE = async (type: string, data: string) => { try { await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\n\n`)); } catch(e){} };
-
-				ctx.waitUntil((async () => {
-					let fullAiText = "";
-					let dgWs: WebSocket | null = null;
+				const sendSSE = async (type: string, data: string) => {
 					try {
-						console.log("[Chat Route] Starting AI generation turn.");
-						
-						let lastAudioChunkTime = Date.now();
-						
-						// Connect to Deepgram WS for Linear16 PCM Audio
-						const dgReq = new Request(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
-							headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, Upgrade: 'websocket' }
-						});
-						const dgRes = await fetch(dgReq);
-						dgWs = dgRes.webSocket;
-						
-						let dgReady = false;
-						if (dgWs) {
-							dgWs.accept();
-							dgReady = dgWs.readyState === 1; // WebSocket.OPEN
-							dgWs.addEventListener('open', () => { dgReady = true; console.log("[Deepgram] WS Opened."); });
-							dgWs.addEventListener('close', () => { dgReady = false; console.log("[Deepgram] WS Closed."); });
-							dgWs.addEventListener('error', (e) => { console.error("[Deepgram] WS Error:", e); });
-							
-							dgWs.addEventListener('message', async (event: any) => {
-								if (typeof event.data === 'string') {
-									console.log("[Deepgram] Metadata/Error received:", event.data);
-								} else {
-									try {
-										lastAudioChunkTime = Date.now(); // Mark time of incoming audio chunk
-										const bytes = new Uint8Array(event.data as ArrayBuffer);
-										let binary = '';
-										for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
-										await sendSSE('audio', btoa(binary));
-									} catch (err) {
-										console.error("[Deepgram] Failed to forward audio chunk:", err);
-									}
-								}
+						await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\n\n`));
+					} catch (e) {}
+				};
+
+				ctx.waitUntil(
+					(async () => {
+						let fullAiText = '';
+						let dgWs: WebSocket | null = null;
+						try {
+							console.log('[Chat Route] Starting AI generation turn.');
+
+							let lastAudioChunkTime = Date.now();
+
+							// Connect to Deepgram WS for Linear16 PCM Audio
+							const dgReq = new Request(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
+								headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, Upgrade: 'websocket' },
 							});
-						} else {
-							console.warn("[Deepgram] Failed to establish WS connection. dgWs is null.");
-						}
+							const dgRes = await fetch(dgReq);
+							const dgWs = dgRes.webSocket;
+							if (!dgWs) throw new Error('Deepgram WS failed');
 
-						const openAiRes = await fetch('https://api.openai.com/v1/chat/completions', {
-							method: 'POST',
-							headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
-							body: JSON.stringify({ 
-								model: 'gpt-4o-mini', messages: textMessages, stream: true })
-						});
-
-						const reader = openAiRes.body!.getReader();
-						const decoder = new TextDecoder();
-						let buffer = "";
-						
-						while (true) {
-							const { done, value } = await reader.read();
-							if (done) break;
+							dgWs.accept();
+							let dgReady = true; 
+							let isDeepgramDone = false; 
+							let pendingWrites = 0; // CRITICAL: Track audio chunks uploading to frontend
 							
-							// Append new chunk to whatever was leftover
-							buffer += decoder.decode(value, { stream: true });
-							const lines = buffer.split('\n');
-							
-							// The last element is either an incomplete line or an empty string.
-							// Pop it off and save it in the buffer for the next network chunk.
-							buffer = lines.pop() || "";
-							
-							for (const line of lines) {
-								const trimmedLine = line.trim();
-								if (trimmedLine.startsWith('data: ') && trimmedLine !== 'data: [DONE]') {
-									try {
-										const data = JSON.parse(trimmedLine.slice(6));
-										const word = data.choices[0]?.delta?.content;
-										if (word) {
-											fullAiText += word;
-											await sendSSE('text', word);
-											if (dgWs && dgReady && dgWs.readyState === 1) {
-												dgWs.send(JSON.stringify({ type: 'Speak', text: word }));
-											}
+							if (dgWs) {
+								dgWs.addEventListener('close', () => { dgReady = false; console.log("[Deepgram] WS Closed."); });
+								dgWs.addEventListener('error', (e) => { console.error("[Deepgram] WS Error:", e); });
+								dgWs.addEventListener('message', async (event: any) => {
+									if (typeof event.data === 'string') {
+										console.log("[Deepgram] Message:", event.data);
+										if (event.data.includes('"type":"Flushed"') || event.data.includes('"Flushed"')) {
+											isDeepgramDone = true;
 										}
-									} catch (e) {
-										console.error("[Stream Parse Error] Failed to parse JSON line:", trimmedLine);
+									} else {
+										pendingWrites++; // LOCK: An audio chunk has arrived and is uploading
+										try {
+											const bytes = new Uint8Array(event.data as ArrayBuffer);
+											let binary = '';
+											for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+											await sendSSE('audio', btoa(binary));
+										} catch (err) {
+											console.error("[Deepgram] Failed to forward audio chunk:", err);
+										} finally {
+											pendingWrites--; // UNLOCK: Audio chunk successfully sent
+										}
+									}
+								});
+							}
+
+							const openAiRes = await fetch('https://api.openai.com/v1/chat/completions', {
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+								body: JSON.stringify({
+									model: 'gpt-4o',
+									messages: textMessages,
+									stream: true,
+								}),
+							});
+
+							const reader = openAiRes.body!.getReader();
+							const decoder = new TextDecoder();
+							let fullAiText = "";
+							let buffer = ""; // CRITICAL: Restored network chunk buffer
+
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								
+								buffer += decoder.decode(value, { stream: true });
+								const lines = buffer.split('\n');
+								
+								// Pop the last incomplete string back into the buffer for the next network chunk
+								buffer = lines.pop() || "";
+								
+								for (const line of lines) {
+									const trimmedLine = line.trim();
+									if (trimmedLine.startsWith('data: ') && trimmedLine !== 'data: [DONE]') {
+										try {
+											const data = JSON.parse(trimmedLine.slice(6));
+											const word = data.choices[0]?.delta?.content;
+											if (word) {
+												fullAiText += word;
+												await sendSSE('text', word);
+												// strict check on state 1 (OPEN)
+												if (dgWs && dgReady && dgWs.readyState === 1) {
+													dgWs.send(JSON.stringify({ type: 'Speak', text: word }));
+												}
+											}
+										} catch (e: any) {
+											// NO MORE SILENT FAILURES. If a chunk breaks, we see exactly why.
+											console.error("[Stream Parse Error] Failed on line:", trimmedLine, "Error:", e.message);
+										}
 									}
 								}
 							}
-						}
 
-						if (dgWs && dgReady && dgWs.readyState === 1) {
-							console.log("[Deepgram] Sending Flush command.");
-							dgWs.send(JSON.stringify({ type: 'Flush' }));
-							
-							// Dynamic Drain: Stay alive until at least 1200ms has elapsed since the last incoming audio chunk
-							while (Date.now() - lastAudioChunkTime < 1200) {
-								await new Promise(r => setTimeout(r, 100));
+							if (dgWs && dgReady && dgWs.readyState === 1) {
+								console.log("[Deepgram] Sending Flush command.");
+								dgWs.send(JSON.stringify({ type: 'Flush' }));
+								
+								let waitLoops = 0;
+								// Wait until Deepgram confirms completion AND the upload queue is totally empty
+								while ((!isDeepgramDone || pendingWrites > 0) && waitLoops < 150) { 
+									await new Promise(r => setTimeout(r, 100));
+									waitLoops++;
+								}
+								console.log("[Deepgram] Drain finished. Flushed:", isDeepgramDone, "Pending writes dropped or lost:", pendingWrites);
 							}
-							console.log("[Deepgram] Dynamic audio stream drain finished successfully.");
+						} catch (e: any) {
+							console.error('[Chat Route] Fatal Error in stream processing:', e.message || e);
+						} finally {
+							// GUARANTEE the end event is sent so the frontend UI doesn't get stuck!
+							console.log("[Chat Route] Finalizing turn. Sending 'end' SSE.");
+							await sendSSE('end', '');
+							await writer.close();
+							if (dgWs && dgWs.readyState !== 3) {
+								dgWs.close();
+							}
+							if (fullAiText.trim()) {
+								await insertMessage(env, interviewId, 'ai', fullAiText);
+							}
 						}
-
-					} catch (e: any) {
-						console.error("[Chat Route] Fatal Error in stream processing:", e.message || e);
-					} finally {
-						// GUARANTEE the end event is sent so the frontend UI doesn't get stuck!
-						console.log("[Chat Route] Finalizing turn. Sending 'end' SSE.");
-						await sendSSE('end', '');
-						await writer.close();
-						if (dgWs && dgWs.readyState !== 3) {
-							dgWs.close();
-						}
-						if (fullAiText.trim()) {
-							await insertMessage(env, interviewId, 'ai', fullAiText);
-						}
-					}
-				})());
+					})(),
+				);
 
 				return new Response(readable, {
-					headers: { ...corsHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' }
+					headers: { ...corsHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
 				});
 			}
 
@@ -713,9 +807,9 @@ export default {
 
 				try {
 					const msgRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages?id=eq.${messageId}&select=cleaned_transcript`, {
-						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+						headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 					});
-					const msgData = await msgRes.json() as any;
+					const msgData = (await msgRes.json()) as any;
 					const text = msgData[0]?.cleaned_transcript;
 
 					if (!text) {
@@ -725,10 +819,10 @@ export default {
 					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
 						method: 'POST',
 						headers: {
-							'Authorization': `Token ${env.DEEPGRAM_API_KEY}`,
-							'Content-Type': 'application/json'
+							Authorization: `Token ${env.DEEPGRAM_API_KEY}`,
+							'Content-Type': 'application/json',
 						},
-						body: JSON.stringify({ text })
+						body: JSON.stringify({ text }),
 					});
 
 					if (!dgRes.ok) {
@@ -742,11 +836,11 @@ export default {
 							...corsHeaders,
 							'Content-Type': 'audio/mpeg',
 							'Cache-Control': 'no-store',
-							'Transfer-Encoding': 'chunked'
-						}
+							'Transfer-Encoding': 'chunked',
+						},
 					});
 				} catch (err) {
-					console.error("[Worker] Audio Route Exception:", err);
+					console.error('[Worker] Audio Route Exception:', err);
 					return new Response('Internal Server Error', { status: 500, headers: corsHeaders });
 				}
 			}
@@ -771,18 +865,18 @@ export default {
 
 					const dgRes = await fetch(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=mp3`, {
 						method: 'POST',
-						headers: { 'Authorization': `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
-						body: JSON.stringify({ text })
+						headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ text }),
 					});
 
 					if (!dgRes.ok) return new Response('TTS Proxy Failed', { status: 500, headers: corsHeaders });
 
 					// STREAM DIRECTLY (Zero Latency)
 					return new Response(dgRes.body, {
-						headers: { ...corsHeaders, 'Content-Type': 'audio/mpeg', 'Transfer-Encoding': 'chunked' }
+						headers: { ...corsHeaders, 'Content-Type': 'audio/mpeg', 'Transfer-Encoding': 'chunked' },
 					});
 				} catch (err) {
-					console.error("[Worker] TTS Proxy Exception:", err);
+					console.error('[Worker] TTS Proxy Exception:', err);
 					return new Response('Internal Server Error', { status: 500, headers: corsHeaders });
 				}
 			}
@@ -793,20 +887,27 @@ export default {
 			const codeMatch = path.match(/^\/api\/code\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && codeMatch) {
 				const interviewId = codeMatch[1];
-				const { language, code, output, clientId } = await request.json() as any;
+				const { language, code, output, clientId } = (await request.json()) as any;
 
 				// Verify Lock
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=engine_state`, {
 					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
-				const intData = await intRes.json() as any[];
+				const intData = (await intRes.json()) as any[];
 				if (intData[0]?.engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Session superseded', type: 'SESSION_CONFLICT' }), {
+						status: 409,
+						headers: corsHeaders,
+					});
 				}
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/coding_submissions`, {
 					method: 'POST',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+					headers: {
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+						Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+						'Content-Type': 'application/json',
+					},
 					body: JSON.stringify({ interview_id: interviewId, language, code, output }),
 				});
 				return new Response(JSON.stringify({ success: true }), { headers: corsHeaders });
@@ -818,14 +919,14 @@ export default {
 			const endMatch = path.match(/^\/api\/end\/([a-zA-Z0-9-]+)$/);
 			if (request.method === 'POST' && endMatch) {
 				const interviewId = endMatch[1];
-				const { clientId } = await request.json().catch(() => ({})) as any;
+				const { clientId } = (await request.json().catch(() => ({}))) as any;
 
 				// 1. Verify Lock and Status
 				const intRes = await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}&select=status,engine_state`, {
 					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` },
 				});
-				const intData = await intRes.json() as any[];
-				
+				const intData = (await intRes.json()) as any[];
+
 				if (!intData || intData.length === 0) {
 					return new Response(JSON.stringify({ error: 'Interview not found' }), { status: 404, headers: corsHeaders });
 				}
@@ -833,7 +934,10 @@ export default {
 					return new Response(JSON.stringify({ error: 'Interview already completed' }), { status: 400, headers: corsHeaders });
 				}
 				if (intData[0].engine_state?.session_client_id && intData[0].engine_state.session_client_id !== clientId) {
-					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), { status: 409, headers: corsHeaders });
+					return new Response(JSON.stringify({ error: 'Unauthorized: Session lock mismatch', type: 'SESSION_CONFLICT' }), {
+						status: 409,
+						headers: corsHeaders,
+					});
 				}
 
 				const history = await getMessages(env, interviewId);
@@ -855,28 +959,36 @@ export default {
 					  "strengths": ["...", "..."],
 					  "weaknesses": ["...", "..."],
 					  "summary": "..."
-					}`
+					}`,
 				});
 
 				const aiResponseJson = await callOpenAI(env, evalMessages, true);
-				
+
 				let cleanJson = aiResponseJson.trim();
 				if (cleanJson.startsWith('```json')) cleanJson = cleanJson.substring(7);
 				else if (cleanJson.startsWith('```')) cleanJson = cleanJson.substring(3);
 				if (cleanJson.endsWith('```')) cleanJson = cleanJson.substring(0, cleanJson.length - 3);
 				cleanJson = cleanJson.trim();
-				
+
 				const parsedEval = JSON.parse(cleanJson);
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interviews?id=eq.${interviewId}`, {
 					method: 'PATCH',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+					headers: {
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+						Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+						'Content-Type': 'application/json',
+					},
 					body: JSON.stringify({ status: 'completed', completed_at: new Date().toISOString() }),
 				});
 
 				await fetch(`${env.SUPABASE_URL}/rest/v1/interview_evaluations`, {
 					method: 'POST',
-					headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' },
+					headers: {
+						apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+						Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+						'Content-Type': 'application/json',
+					},
 					body: JSON.stringify({
 						interview_id: interviewId,
 						overall_score: parsedEval.overallRating,
@@ -886,7 +998,7 @@ export default {
 						confidence_score: parsedEval.confidence,
 						strengths: parsedEval.strengths,
 						weaknesses: parsedEval.weaknesses,
-						summary: parsedEval.summary
+						summary: parsedEval.summary,
 					}),
 				});
 
@@ -904,10 +1016,10 @@ export default {
 			}
 
 			return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
-
 		} catch (error: any) {
 			return new Response(JSON.stringify({ error: error.message }), {
-				status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+				status: 500,
+				headers: { ...corsHeaders, 'Content-Type': 'application/json' },
 			});
 		}
 	},
@@ -916,23 +1028,30 @@ export default {
 // ==========================================
 // HELPER FUNCTIONS
 // ==========================================
-async function insertMessage(env: Env, interviewId: string, speaker: string, content: string, audioUrl: string | null = null, rawTranscript: string | null = null) {
+async function insertMessage(
+	env: Env,
+	interviewId: string,
+	speaker: string,
+	content: string,
+	audioUrl: string | null = null,
+	rawTranscript: string | null = null,
+) {
 	const body: any = { interview_id: interviewId, speaker, cleaned_transcript: content };
 	if (audioUrl) body.audio_url = audioUrl;
 	if (rawTranscript) body.raw_transcript = rawTranscript;
 	const res = await fetch(`${env.SUPABASE_URL}/rest/v1/interview_messages`, {
 		method: 'POST',
-		headers: { 
-            apikey: env.SUPABASE_SERVICE_ROLE_KEY, 
-            Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 
-            'Content-Type': 'application/json',
-            'Prefer': 'return=representation' // ADDED THIS to get the ID back
-        },
+		headers: {
+			apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+			Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+			'Content-Type': 'application/json',
+			Prefer: 'return=representation', // ADDED THIS to get the ID back
+		},
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) throw new Error(`Failed to save message`);
-    const data = await res.json() as any;
-    return data[0]?.id; // Returns the UUID of the saved message
+	const data = (await res.json()) as any;
+	return data[0]?.id; // Returns the UUID of the saved message
 }
 
 async function getMessages(env: Env, interviewId: string): Promise<any> {
@@ -946,22 +1065,27 @@ async function getMessages(env: Env, interviewId: string): Promise<any> {
 
 async function callOpenAI(env: Env, messages: any[], jsonMode: boolean = false) {
 	const body: any = {
-		model: 'gpt-4o-mini',
+		model: 'gpt-5.4-mini',
 		messages: messages,
-		temperature: 0.7,
-		max_tokens: 1000, 
+		temperature: 0.275, // Lower temperature for more consistent, analytical evaluation
+		max_completion_tokens: 1000, 
 	};
-
-	if (jsonMode) {
-		body.response_format = { type: "json_object" };
-	}
+	
+	// We deliberately DO NOT include the response_format flag here 
+	// because gpt-5.4-mini will handle the JSON formatting via the system prompt.
 
 	const res = await fetch('https://api.openai.com/v1/chat/completions', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.OPENAI_API_KEY}` },
 		body: JSON.stringify(body),
 	});
-	if (!res.ok) throw new Error('Failed to communicate with OpenAI API');
+	
+	if (!res.ok) {
+		const errorText = await res.text();
+		console.error("[callOpenAI] API Error:", errorText);
+		throw new Error(`Failed to communicate with OpenAI API: ${errorText}`);
+	}
+	
 	const data = (await res.json()) as any;
 	return data.choices[0].message.content.trim();
 }
