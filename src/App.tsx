@@ -620,6 +620,22 @@ function ActiveInterviewScreen() {
     }
   }, [liveText, captionsEnabled]);
 
+  // --- Auto-End Logic ---
+  const [isPendingAutoEnd, setIsPendingAutoEnd] = useState(false);
+
+  useEffect(() => {
+    const handleAutoEnd = () => setIsPendingAutoEnd(true);
+    window.addEventListener('ai-auto-end', handleAutoEnd);
+    return () => window.removeEventListener('ai-auto-end', handleAutoEnd);
+  }, []);
+
+  useEffect(() => {
+    // If auto-end flag is raised and the AI has physically stopped playing audio, end it.
+    if (isPendingAutoEnd && !isAiSpeaking && !isAiThinking) {
+      endSession();
+    }
+  }, [isPendingAutoEnd, isAiSpeaking, isAiThinking, endSession]);
+
   // ENSURE MICROPHONE DIES AND LOCK IS MANAGED
   useEffect(() => {
     const currentInterviewId = useInterviewStore.getState().interviewId;

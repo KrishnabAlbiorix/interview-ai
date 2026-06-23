@@ -100,6 +100,9 @@ export const api = {
             const data = JSON.parse(part.slice(6));
             if (data.type === 'text') onText(data.data);
             if (data.type === 'audio') onAudio(data.data);
+            if (data.type === 'auto_end') {
+              window.dispatchEvent(new CustomEvent('ai-auto-end'));
+            }
             if (data.type === 'end') {
               onEnd();
               return;

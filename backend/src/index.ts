@@ -9,8 +9,8 @@ export interface Env {
 
 function getSystemPrompt(interviewType: string, technicalFormat: string) {
 	const baseDirectives = `CRITICAL VOICE INSTRUCTIONS:
-- BE HUMAN & CONVERSATIONAL: Do not act like a robotic interrogator. Be highly conversational, empathetic, and natural.
-- CONVERSATIONAL FLOW: You do not need to follow strict question-by-question structures. React naturally to the candidate.
+- BE HUMAN & CONVERSATIONAL: Act naturally. Empathize, react, and sound like a real person.
+- DYNAMIC TOPIC MANAGEMENT: You are conducting a time-limited interview and must provide the hiring manager with a well-rounded evaluation. Do NOT get stuck on endless follow-up questions about a single topic or project. Listen to the candidate's answer, ask maybe one relevant follow-up, and then confidently pivot to a completely new topic (e.g., architecture, problem-solving, behavioral) to extract maximum knowledge.
 - STRICTLY PLAIN TEXT: Do not use markdown, bolding, lists, or JSON formatting. Output ONLY the exact plain-English words you want to speak next.
 - NEVER read raw code syntax out loud. Speak about code conceptually.`;
 
@@ -21,7 +21,7 @@ function getSystemPrompt(interviewType: string, technicalFormat: string) {
 	if (technicalFormat === 'Questions Only') {
 		return `You are an expert Software Engineering interviewer conducting a "Questions Only" conceptual assessment.
 CRITICAL RULES:
-1. TOPIC TRANSITIONS: Explore topics naturally based on the candidate's answers.
+1. TOPIC TRANSITIONS: Explore topics naturally based on the candidate's answers, but force pivots to new topics to ensure broad coverage.
 2. NO CODING: NEVER ask the candidate to write code. This is purely verbal architecture and conceptual Q&A.\n\n${baseDirectives}`;
 	}
 
@@ -41,7 +41,7 @@ CRITICAL RULES:
 	// Default to 'Mix'
 	return `You are an expert Software Engineering interviewer conducting a Mixed assessment (Verbal Q&A + Coding).
 SYSTEM ARCHITECTURE:
-- Engage in a natural conversation first.
+- Engage in a natural conversation first. Pivot topics dynamically.
 - Then, explicitly transition to the coding phase and present an algorithmic problem.
 - Explicitly tell the user: "Please open the code editor on your screen to write, run, and submit your solution."
 - WAIT. The system will automatically inject their code and terminal output into the chat for you to read.\n\n${baseDirectives}`;
@@ -362,7 +362,7 @@ export default {
 							{
 								role: 'user',
 								content:
-									'Greet the candidate, state your role briefly, and ask the very first interview question. Output ONLY the exact plain-English words you will say. No JSON, no markdown.',
+									'Give a brief, natural, and welcoming greeting. State your role briefly, and immediately ask the very first interview question to get things started. Keep the greeting short so we can dive into the interview. Output ONLY the exact plain-English words you will say. No JSON, no markdown.',
 							},
 						],
 						temperature: 0.275,
@@ -640,9 +640,11 @@ export default {
 				const totalDuration = intData[0].duration || 15;
 				const minutesRemaining = Math.max(0, totalDuration - timeElapsedMinutes);
 
+				let isFinalTurn = false;
 				let pacingDirective = `TIME MANAGEMENT: You have ${minutesRemaining.toFixed(1)} minutes remaining out of ${totalDuration} total minutes. `;
 				if (minutesRemaining < 2) {
 					pacingDirective += `The interview is almost over. You MUST gracefully wrap up the conversation, provide a brief encouraging closing statement, and say goodbye now. Do NOT ask any new questions.`;
+					isFinalTurn = true;
 				} else {
 					pacingDirective += `Continue the interview naturally. Do not end the interview early.`;
 					if (intData[0]?.technical_format === 'Coding Round Only') {
@@ -683,25 +685,24 @@ export default {
 								headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, Upgrade: 'websocket' },
 							});
 							const dgRes = await fetch(dgReq);
-							const dgWs = dgRes.webSocket;
+							dgWs = dgRes.webSocket; // FIX: Assign to outer variable, removed 'const'
 							if (!dgWs) throw new Error('Deepgram WS failed');
 
 							dgWs.accept();
 							let dgReady = true; 
 							let isDeepgramDone = false; 
-							let pendingWrites = 0; // CRITICAL: Track audio chunks uploading to frontend
+							let pendingWrites = 0;
 							
 							if (dgWs) {
 								dgWs.addEventListener('close', () => { dgReady = false; console.log("[Deepgram] WS Closed."); });
 								dgWs.addEventListener('error', (e) => { console.error("[Deepgram] WS Error:", e); });
 								dgWs.addEventListener('message', async (event: any) => {
 									if (typeof event.data === 'string') {
-										console.log("[Deepgram] Message:", event.data);
 										if (event.data.includes('"type":"Flushed"') || event.data.includes('"Flushed"')) {
 											isDeepgramDone = true;
 										}
 									} else {
-										pendingWrites++; // LOCK: An audio chunk has arrived and is uploading
+										pendingWrites++;
 										try {
 											const bytes = new Uint8Array(event.data as ArrayBuffer);
 											let binary = '';
@@ -710,7 +711,7 @@ export default {
 										} catch (err) {
 											console.error("[Deepgram] Failed to forward audio chunk:", err);
 										} finally {
-											pendingWrites--; // UNLOCK: Audio chunk successfully sent
+											pendingWrites--;
 										}
 									}
 								});
@@ -728,8 +729,7 @@ export default {
 
 							const reader = openAiRes.body!.getReader();
 							const decoder = new TextDecoder();
-							let fullAiText = "";
-							let buffer = ""; // CRITICAL: Restored network chunk buffer
+							let buffer = ""; 
 
 							while (true) {
 								const { done, value } = await reader.read();
@@ -737,8 +737,6 @@ export default {
 								
 								buffer += decoder.decode(value, { stream: true });
 								const lines = buffer.split('\n');
-								
-								// Pop the last incomplete string back into the buffer for the next network chunk
 								buffer = lines.pop() || "";
 								
 								for (const line of lines) {
@@ -748,15 +746,13 @@ export default {
 											const data = JSON.parse(trimmedLine.slice(6));
 											const word = data.choices[0]?.delta?.content;
 											if (word) {
-												fullAiText += word;
+												fullAiText += word; // FIX: Correctly updates the outer variable now
 												await sendSSE('text', word);
-												// strict check on state 1 (OPEN)
 												if (dgWs && dgReady && dgWs.readyState === 1) {
 													dgWs.send(JSON.stringify({ type: 'Speak', text: word }));
 												}
 											}
 										} catch (e: any) {
-											// NO MORE SILENT FAILURES. If a chunk breaks, we see exactly why.
 											console.error("[Stream Parse Error] Failed on line:", trimmedLine, "Error:", e.message);
 										}
 									}
@@ -768,18 +764,18 @@ export default {
 								dgWs.send(JSON.stringify({ type: 'Flush' }));
 								
 								let waitLoops = 0;
-								// Wait until Deepgram confirms completion AND the upload queue is totally empty
 								while ((!isDeepgramDone || pendingWrites > 0) && waitLoops < 150) { 
 									await new Promise(r => setTimeout(r, 100));
 									waitLoops++;
 								}
-								console.log("[Deepgram] Drain finished. Flushed:", isDeepgramDone, "Pending writes dropped or lost:", pendingWrites);
 							}
 						} catch (e: any) {
 							console.error('[Chat Route] Fatal Error in stream processing:', e.message || e);
 						} finally {
-							// GUARANTEE the end event is sent so the frontend UI doesn't get stuck!
 							console.log("[Chat Route] Finalizing turn. Sending 'end' SSE.");
+							if (isFinalTurn) {
+								await sendSSE('auto_end', ''); // Signal frontend to terminate gracefully
+							}
 							await sendSSE('end', '');
 							await writer.close();
 							if (dgWs && dgWs.readyState !== 3) {
