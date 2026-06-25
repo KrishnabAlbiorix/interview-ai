@@ -23,6 +23,7 @@ import {
   XCircle,
   Lock,
   Check,
+  Send,
 } from "lucide-react";
 import { CodeEditor } from "./components/CodeEditor";
 import { Dashboard } from "./components/Dashboard";
@@ -607,9 +608,36 @@ function ActiveInterviewScreen() {
     duration,
     startedAt,
   } = useInterviewStore();
-  const { speak, isListening, cancelSpeech, liveText } = useSpeech();
+  const { speak, isListening, cancelSpeech, liveText, submitCurrentAnswer } = useSpeech();
   const lastSpokenIndex = useRef(-1);
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
+
+  // Question Timer State
+  const [questionTimeLeft, setQuestionTimeLeft] = useState(120);
+
+  const currentQuestionNumber = history.filter(
+    (msg) => msg.role === "ai" || msg.role === "interviewer"
+  ).length;
+
+  useEffect(() => {
+    if (!isListening) return;
+
+    setQuestionTimeLeft(120);
+
+    const interval = setInterval(() => {
+      setQuestionTimeLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          // Auto-submit response
+          submitCurrentAnswer();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [isListening, submitCurrentAnswer]);
 
   // Auto-scroll ref for the live transcript
   const transcriptEndRef = useRef<HTMLDivElement>(null);
@@ -679,6 +707,34 @@ function ActiveInterviewScreen() {
       const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
       const remaining = duration * 60 - elapsedSeconds;
 
+      // Question limit is 18 minutes (18 * 60 = 1080 seconds)
+      if (elapsedSeconds >= 1080) {
+        const currentQNum = history.filter(
+          (msg) => msg.role === "ai" || msg.role === "interviewer"
+        ).length;
+
+        if (currentQNum >= 9) {
+          // If answering/showing the final question, do NOT interrupt them.
+          // Hard cut-off at the 20-minute mark (remaining <= 0)
+          if (remaining <= 0) {
+            clearInterval(interval);
+            setTimeLeft(0);
+            cancelSpeech();
+            endSession();
+          } else {
+            setTimeLeft(remaining);
+          }
+          return;
+        }
+
+        // Hitting the 18-minute limit on questions 1-8. Interrupted early.
+        clearInterval(interval);
+        setTimeLeft(remaining);
+        cancelSpeech();
+        submitCurrentAnswer();
+        return;
+      }
+
       if (remaining <= 0) {
         clearInterval(interval);
         setTimeLeft(0);
@@ -689,7 +745,7 @@ function ActiveInterviewScreen() {
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [startedAt, duration, cancelSpeech, endSession]);
+  }, [startedAt, duration, cancelSpeech, endSession, history, submitCurrentAnswer]);
 
   const formatTime = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -803,14 +859,48 @@ function ActiveInterviewScreen() {
             </div>
           </div>
 
-          {/* Module C: Microphone State */}
-          <div className={`w-full flex flex-col items-center transition-all duration-500 shrink-0 ${isListening ? "opacity-100" : "opacity-30"}`}>
-            <div className={`p-3 rounded-full mb-1 ${isListening ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.1)]" : "bg-zinc-800/50 text-zinc-500"}`}>
-              {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          {/* Module C: Microphone State & Question Timer */}
+          <div className="w-full flex flex-col items-center gap-4 mt-2 shrink-0">
+            {isListening && (
+              <div className="w-full max-w-md bg-zinc-950/40 border border-white/5 rounded-2xl p-4 flex flex-col items-center gap-3 shadow-lg animate-fade-in">
+                <div className="flex items-center justify-between w-full">
+                  <div className="flex items-center space-x-2">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500"></span>
+                    </span>
+                    <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Question {currentQuestionNumber} of 9</span>
+                  </div>
+                  <div className="flex items-center space-x-2 text-zinc-300 bg-zinc-900/80 px-2.5 py-1 rounded-full border border-zinc-800">
+                    <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                    <span className="text-xs font-mono font-bold">{formatTime(questionTimeLeft)}</span>
+                  </div>
+                </div>
+                {/* Question progress bar */}
+                <div className="w-full bg-zinc-900 h-1.5 rounded-full overflow-hidden">
+                  <div 
+                    className={`h-full transition-all duration-1000 ${questionTimeLeft <= 30 ? 'bg-red-500' : 'bg-indigo-500'}`}
+                    style={{ width: `${(questionTimeLeft / 120) * 100}%` }}
+                  />
+                </div>
+                <button
+                  onClick={submitCurrentAnswer}
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-semibold transition-all active:scale-[0.98] flex items-center justify-center space-x-2 text-sm shadow-md"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Submit Answer</span>
+                </button>
+              </div>
+            )}
+
+            <div className={`flex flex-col items-center transition-all duration-500 ${isListening ? "opacity-100" : "opacity-30"}`}>
+              <div className={`p-3 rounded-full mb-1 ${isListening ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-[0_0_15px_rgba(16,185,129,0.1)]" : "bg-zinc-800/50 text-zinc-500"}`}>
+                {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              </div>
+              <p className="text-[10px] font-bold tracking-widest text-zinc-400 uppercase">
+                {isListening ? "Mic Transcribing" : "Mic Muted"}
+              </p>
             </div>
-            <p className="text-[10px] font-bold tracking-widest text-zinc-400 uppercase">
-              {isListening ? "Mic Transcribing" : "Mic Muted"}
-            </p>
           </div>
 
         </div>
