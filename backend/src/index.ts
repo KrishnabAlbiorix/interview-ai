@@ -162,14 +162,6 @@ export default {
 							if (accumulatedText) {
 								serverWs.send(JSON.stringify({ type: 'LiveTranscript', text: accumulatedText }));
 							}
-
-							// 4. Wait for silence to submit (optimized to 3.5s to prevent premature cutoff)
-							silenceTimer = setTimeout(() => {
-								if (accumulatedText) {
-									serverWs.send(JSON.stringify({ type: 'InterviewControl', action: 'SubmitAnswer', text: accumulatedText }));
-									turnsMap.clear();
-								}
-							}, 3500);
 						}
 					} catch (e) {
 						console.error('[Proxy] Parse error', e);
@@ -637,19 +629,92 @@ export default {
 
 				// Brain B: Live Mouth
 				const timeElapsedMinutes = (Date.now() - new Date(intData[0].started_at).getTime()) / 60000;
-				const totalDuration = intData[0].duration || 15;
-				const minutesRemaining = Math.max(0, totalDuration - timeElapsedMinutes);
+				const aiMessagesCount = history.filter((msg: any) => msg.speaker === 'ai' || msg.speaker === 'interviewer').length;
+				const isTimeLimitReached = timeElapsedMinutes >= 18;
+
+				if (aiMessagesCount >= 9 || (isTimeLimitReached && aiMessagesCount < 9)) {
+					const closingMessage = "Thank you for your time. The HR team or hiring company will review your interview, and you will be contacted regarding the next steps.";
+					
+					const { readable, writable } = new TransformStream();
+					const writer = writable.getWriter();
+					const sendSSE = async (type: string, data: string) => {
+						try {
+							await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ type, data })}\n\n`));
+						} catch (e) {}
+					};
+
+					ctx.waitUntil(
+						(async () => {
+							let dgWs: WebSocket | null = null;
+							try {
+								// Send LiveTranscript to frontend
+								await sendSSE('text', closingMessage);
+
+								// Connect to Deepgram WS for Linear16 PCM Audio
+								const dgReq = new Request(`https://api.deepgram.com/v1/speak?model=${voiceModel}&encoding=linear16&sample_rate=16000`, {
+									headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, Upgrade: 'websocket' },
+								});
+								const dgRes = await fetch(dgReq);
+								dgWs = dgRes.webSocket;
+								if (dgWs) {
+									dgWs.accept();
+									let dgReady = true;
+									let isDeepgramDone = false;
+									let pendingWrites = 0;
+
+									dgWs.addEventListener('close', () => { dgReady = false; });
+									dgWs.addEventListener('message', async (event: any) => {
+										if (typeof event.data === 'string') {
+											if (event.data.includes('"type":"Flushed"') || event.data.includes('"Flushed"')) {
+												isDeepgramDone = true;
+											}
+										} else {
+											pendingWrites++;
+											try {
+												const bytes = new Uint8Array(event.data as ArrayBuffer);
+												let binary = '';
+												for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+												await sendSSE('audio', btoa(binary));
+											} catch (err) {
+											} finally {
+												pendingWrites--;
+											}
+										}
+									});
+
+									if (dgWs.readyState === 1) {
+										dgWs.send(JSON.stringify({ type: 'Speak', text: closingMessage }));
+										dgWs.send(JSON.stringify({ type: 'Flush' }));
+										let waitLoops = 0;
+										while ((!isDeepgramDone || pendingWrites > 0) && waitLoops < 150) {
+											await new Promise(r => setTimeout(r, 100));
+											waitLoops++;
+										}
+									}
+								}
+							} catch (e) {
+								console.error('[Chat Route] Error in final turn processing:', e);
+							} finally {
+								await sendSSE('auto_end', '');
+								await sendSSE('end', '');
+								await writer.close();
+								if (dgWs && dgWs.readyState !== 3) {
+									dgWs.close();
+								}
+								await insertMessage(env, interviewId, 'ai', closingMessage);
+							}
+						})()
+					);
+
+					return new Response(readable, {
+						headers: { ...corsHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' },
+					});
+				}
 
 				let isFinalTurn = false;
-				let pacingDirective = `TIME MANAGEMENT: You have ${minutesRemaining.toFixed(1)} minutes remaining out of ${totalDuration} total minutes. `;
-				if (minutesRemaining < 2) {
-					pacingDirective += `The interview is almost over. You MUST gracefully wrap up the conversation, provide a brief encouraging closing statement, and say goodbye now. Do NOT ask any new questions.`;
-					isFinalTurn = true;
-				} else {
-					pacingDirective += `Continue the interview naturally. Do not end the interview early.`;
-					if (intData[0]?.technical_format === 'Coding Round Only') {
-						pacingDirective += ` Wait if they are thinking. Only give new code problems if >8m remain.`;
-					}
+				let pacingDirective = `Continue the interview naturally. Do not end the interview early.`;
+				if (intData[0]?.technical_format === 'Coding Round Only') {
+					pacingDirective += ` Wait if they are thinking.`;
 				}
 
 				const textMessages = history.map((msg: any) => ({
