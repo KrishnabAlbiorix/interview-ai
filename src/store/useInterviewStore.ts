@@ -43,7 +43,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
   interviewId: null,
   clientId: null,
   history: [],
-  duration: 20,
+  duration: 15,
   startedAt: null,
   isAiThinking: false,
   isAiSpeaking: false,
@@ -67,7 +67,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
           clientId: data.clientId,
           history: data.history,
           isAiThinking: false,
-          duration: duration || 20,
+          duration: duration || 15,
           startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       } else {
@@ -83,7 +83,7 @@ export const useInterviewStore = create<InterviewState>((set, get) => ({
             aiAudioBase64: data.audioBase64 // FIX: Store the zero-latency greeting audio
           }],
           isAiThinking: false,
-          duration: duration || 20,
+          duration: duration || 15,
           startedAt: data.startedAt ? new Date(data.startedAt).getTime() : Date.now(),
         });
       }

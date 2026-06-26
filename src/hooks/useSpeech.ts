@@ -137,18 +137,17 @@ export const useSpeech = () => {
         sourceRef.current.connect(processorRef.current);
         processorRef.current.connect(audioContext.destination);
       }
-      if (processorRef.current) {
-        processorRef.current.onaudioprocess = (e) => {
-          if (wsRef.current?.readyState === WebSocket.OPEN && isMicActiveRef.current) {
-            const inputData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-              pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
-            }
-            wsRef.current.send(pcm16.buffer); 
+
+      processorRef.current.onaudioprocess = (e) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN && isMicActiveRef.current) {
+          const inputData = e.inputBuffer.getChannelData(0);
+          const pcm16 = new Int16Array(inputData.length);
+          for (let i = 0; i < inputData.length; i++) {
+            pcm16[i] = Math.max(-1, Math.min(1, inputData[i])) * 32767;
           }
-        };
-      }
+          wsRef.current.send(pcm16.buffer); 
+        }
+      };
     } catch (error) {
       console.error("[Speech Engine] Persistent mic activation failed:", error);
       setIsListening(false);
@@ -291,18 +290,5 @@ export const useSpeech = () => {
     }
   }, [stopMicHardware]);
 
-  const submitCurrentAnswer = useCallback(() => {
-    const textToSubmit = liveText.trim() || "(No response)";
-    console.log("[Speech Engine] Manual submission of transcript:", textToSubmit);
-    
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-      pendingTextRef.current = textToSubmit;
-      stopMicHardware();
-    } else {
-      submitCandidateAnswer(textToSubmit);
-      setLiveText("");
-    }
-  }, [liveText, stopMicHardware, submitCandidateAnswer, setLiveText]);
-
-  return { wsRef, startListeningInternal: startMicHardware, stopListening: stopMicHardware, speak, cancelSpeech, isListening, liveText, submitCurrentAnswer };
+  return { wsRef, startListeningInternal: startMicHardware, stopListening: stopMicHardware, speak, cancelSpeech, isListening, liveText };
 };
