@@ -30,3 +30,9 @@ dist-ssr
 *_codebase.txt
 true_codebase.txt
 command.txt
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+!.env.example
